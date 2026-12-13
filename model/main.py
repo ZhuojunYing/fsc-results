@@ -6,7 +6,7 @@ import json
 
 from model import evaluation, io, quadratic, study
 from model.config import load_config, require_cpu_float64
-from model.historical import training
+from model.base_training import training
 from model.environment import worlds
 
 

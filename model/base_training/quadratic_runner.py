@@ -11,8 +11,8 @@ from model import reward_router as routing
 def run_function():
     """Private native tabu adapter, retaining protected/released Adam exactly."""
     from model.quadratic import decode, install_plan
-    from model.historical import tabu
-    from model.historical import reward_objective as structured
+    from model.base_training import tabu
+    from model.base_training import reward_objective as structured
     proxy=SimpleNamespace(coordinates=routing.coordinates,decode=decode,physical=routing.physical)
     adam_namespace=dict(vars(structured),routing=proxy)
     for f in (structured.adam_init,structured.adam_step):

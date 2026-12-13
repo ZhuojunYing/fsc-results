@@ -2,8 +2,8 @@
 from functools import lru_cache
 import time
 import numpy as np
-from model.historical.bandit2 import Controller
-from model.historical.budget import task,Budget,LimitReached
+from model.base_training.bandit2 import Controller
+from model.base_training.budget import task,Budget,LimitReached
 
 DIMENSION=40
 

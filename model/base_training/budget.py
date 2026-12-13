@@ -1,7 +1,7 @@
 """Controller coordinates and accounting shared by native FSC search."""
 import time
 import numpy as np
-from model.historical.bandit2 import Task, Controller
+from model.base_training.bandit2 import Task, Controller
 from model.reward_support import REWARDS as EIGHT
 
 SHAPES=((2,4),(2,2,8,2),(2,2))

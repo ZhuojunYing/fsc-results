@@ -4,7 +4,7 @@
 
 The full controller uses the joint six-way ordinary policy, independent deadline readout and dense continuous quadratic transition logits on the raw observation. The hidden reward support is `(-4, -3, -2, -1, 1, 2, 3, 4)` on each arm, with all 512 worlds equally likely and reward normalizer 2.34375. Gaussian noise is unclipped for the registered SD4/SD6 configurations. The controller has one categorical label and receives no clock during ordinary decisions.
 
-The portable recipe uses the historical GH128 mixed-call tabu search plus protected/released Adam. It uses 2,048 training worlds, refreshed on completed trials, and retains cumulative milestones 5,000, 10,000 and 20,000. It selects by expected checkpoint-bank utility from 5,000 independently simulated continuous-observation trials. The recipe starts each slot fresh, including slots that originally continued an earlier study. Named Python files retain the original numerical helpers for the optimizer. Recreating archived controller scores requires their producing checkpoints and bank seeds.
+The portable recipe uses the historical GH128 mixed-call tabu search plus protected/released Adam. It uses 2,048 training worlds, refreshed on completed trials, and retains cumulative milestones 5,000, 10,000 and 20,000. It selects by expected checkpoint-bank utility from 5,000 independently simulated continuous-observation trials. The recipe starts each slot fresh, including slots that originally continued an earlier study. The original search, optimizer and numerical helpers live in `model/base_training/`. Recreating archived controller scores requires their producing checkpoints and bank seeds.
 
 ## Stationary sampling transfer
 

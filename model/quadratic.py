@@ -8,7 +8,7 @@ actual continuous Gaussian interface. Old noiseless tasks are unchanged.
 from functools import lru_cache
 import numpy as np
 from model.environment import Task
-from model.historical.quadratic_runner import run_function
+from model.base_training.quadratic_runner import run_function
 from model import native
 from model import reward_router as routing
 

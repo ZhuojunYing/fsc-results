@@ -6,10 +6,10 @@ state machine, with matching finite-horizon gradients and independent audits.
 from functools import lru_cache
 import time
 import numpy as np
-from model.historical.bandit2 import Task,action_table,evaluate
+from model.base_training.bandit2 import Task,action_table,evaluate
 from model.reward_support import REWARDS as EIGHT
-from model.historical.budget import pack
-from model.historical.exact_rows import Oracle as NativeOracle,masks_for
+from model.base_training.budget import pack
+from model.base_training.exact_rows import Oracle as NativeOracle,masks_for
 
 
 def task_for_horizon(horizon=4,cost=.05):
@@ -96,7 +96,7 @@ def scalar_forward(task,c):
 
 
 def exact_audit(c,horizon):
-    from model.historical.initial_update import embedded,evaluate as independent
+    from model.base_training.initial_update import embedded,evaluate as independent
     t=task_for_horizon(horizon);a=evaluate(t,c);b=independent(t,embedded(c));d=scalar_forward(t,c)
     errors=[]
     for k in ('J','reward','observations','expected_revisits','stop_time_distribution','terminal_choice_probabilities'):

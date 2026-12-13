@@ -34,7 +34,7 @@ python -m model.main evaluate --config configs/model/dense_quadratic.json \
   --sigma 4 --K 4 --checkpoint runs/base/SD4/K4/seed1/calls_20000.npz
 ```
 
-Run each requested slot independently. Five seeds per SD/K cover the matched memory study. Use `--seed-count 30` for the full pooled sampling grid. Source preparation automatically reads each base fit's `selection.json` and verifies its selected checkpoint, which may come from an earlier milestone. The example evaluation explicitly scores the 20,000-call milestone. Use `--resume` only with a trusted local fit directory and its original settings.
+The base training implementation is in [`model/base_training/`](model/base_training/). Run each requested slot independently. Five seeds per SD/K cover the matched memory study. Use `--seed-count 30` for the full pooled sampling grid. Source preparation automatically reads each base fit's `selection.json` and verifies its selected checkpoint, which may come from an earlier milestone. The example evaluation explicitly scores the 20,000-call milestone. Use `--resume` only with a trusted local fit directory and its original settings.
 
 ## 2. Sampling and stopping only
 

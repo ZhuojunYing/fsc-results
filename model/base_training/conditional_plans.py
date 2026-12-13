@@ -1,9 +1,9 @@
 """Fixed-K conditional-plan/protection adaptation, not original belief-witness BBSLS."""
 from collections import deque
 import numpy as np
-from model.historical.bandit2 import Controller,action_table
-from model.historical.budget import task
-from model.historical.exact_rows import (ROW_IDS,Oracle,LimitReached,adam_refine,masks_for,row_sweeps,choose_block,block_search)
+from model.base_training.bandit2 import Controller,action_table
+from model.base_training.budget import task
+from model.base_training.exact_rows import (ROW_IDS,Oracle,LimitReached,adam_refine,masks_for,row_sweeps,choose_block,block_search)
 
 
 def plan_pool(seed,move,settings):
@@ -64,7 +64,7 @@ def conditional_search(c,o,seed,tabu,checkpoint=None):
         for number,plan in enumerate(plans):
             candidate,masks,scope=install_plan(c,plan)
             if o.settings['coordinates']=='stable':
-                from model.historical.exact_rows import stable_coordinates
+                from model.base_training.exact_rows import stable_coordinates
                 try:stable_coordinates(candidate,o.settings['s_min'])
                 except ValueError:
                     skipped.append(dict(candidate=number,reason='outside verified stable node0 domain',plan=plan));continue
@@ -145,5 +145,5 @@ def run_search(c,method,settings,budget,seed,observer=None,adam_checkpoint=None)
 
 
 def pack_key(c):
-    from model.historical.budget import pack
+    from model.base_training.budget import pack
     return pack(c).tobytes()

@@ -4,7 +4,7 @@ import numpy as np
 
 from model import native, quadratic, reward_router
 from model.evaluation import quadratic_checkpoint_bank
-from model.historical import tabu
+from model.base_training import tabu
 from model.io import read, save_state, restore, sha, write
 
 

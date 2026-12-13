@@ -3,9 +3,9 @@ from functools import lru_cache
 import hashlib
 import itertools
 import numpy as np
-from model.historical.bandit2 import Controller,backward,evaluate as native_evaluate,action_table
-from model.historical.initial_update import embedded,evaluate as independent_dp
-from model.historical.budget import task,pack,Budget,LimitReached
+from model.base_training.bandit2 import Controller,backward,evaluate as native_evaluate,action_table
+from model.base_training.initial_update import embedded,evaluate as independent_dp
+from model.base_training.budget import task,pack,Budget,LimitReached
 
 ROW_IDS=tuple(np.ndindex(2,2,8))
 DEFAULTS=dict(evaluations=20000,seconds=600.,row_sweeps=6,row_orders=['fixed','random','impact'],sweep_tolerance=1e-10,
@@ -55,7 +55,7 @@ def functions():
         arrays=[jnp.where(mask,ref,jax.nn.softmax(z,-1)) for z,ref,mask in zip(logits,reference,masks)]
         return loss(jnp.concatenate([x.ravel() for x in arrays]))
     def stable_full(logits,reference,mask,floor):
-        from model.historical.stable_node import functions as stable_functions
+        from model.base_training.stable_node import functions as stable_functions
         z=jax.nn.sigmoid(logits);z=z.at[0].set(floor+(1-2*floor)*z[0]);z=jnp.where(mask,reference,z)
         return stable_functions()['value'](z,.05)
     return dict(value=jax.jit(loss),vg=jax.jit(jax.value_and_grad(loss)),full_vg=jax.jit(jax.value_and_grad(full)),
@@ -72,7 +72,7 @@ class Oracle:
         self.budget.check();self.budget.values+=1;self.budget.gradients+=int(gradient)
     def _native(self,c):
         if self.settings['coordinates']=='stable':
-            from model.historical.stable_node import evaluate
+            from model.base_training.stable_node import evaluate
             return evaluate(stable_coordinates(c,self.settings['s_min']))['J']
         return backward(self.t,c)[0]
     def score(self,c,phase=None):
@@ -104,7 +104,7 @@ class Oracle:
             # The adapter broadcasts q_initial at depth0. Its hypothetical initial node1 is unreachable and not the native ordinary-node1 interface.
             if max(errors.values())>1e-9:raise ValueError('Independent float64 accepted-controller verification failed')
             if self.settings['coordinates']=='stable':
-                from model.historical.stable_node import evaluate
+                from model.base_training.stable_node import evaluate
                 self._charge();v=evaluate(stable_coordinates(c,self.settings['s_min']))
                 if abs(v['J']-a['J'])>1e-9:raise ValueError('Stable/physical policy disagreement')
             result={k:float(a[k]) for k in ('J','reward','observations','expected_revisits')};result.update(deadline_probability=float(a['stop_time_distribution'][-1]),verification_error=max(errors.values()))
@@ -268,7 +268,7 @@ def adam_refine(c,o,steps,masks=None,phase='adam',checkpoint=None):
     from scipy.special import softmax,expit
     o.phase=phase;floor=o.settings['boundary_logit_floor'];lifted=0;masks=masks_for(c) if masks is None else masks;reference=tuple(jnp.asarray(x) for x in (c.pi,c.q,c.tau));stable=o.settings['coordinates']=='stable'
     if stable:
-        from model.historical.stable_node import decode
+        from model.base_training.stable_node import decode
         ref=stable_coordinates(c,o.settings['s_min']);coordinate_mask=np.r_[np.repeat(masks[0].all(1),3),masks[1].all(-1).ravel(),masks[2].all(1)]
         raw=ref.copy();raw[0]=(raw[0]-o.settings['s_min'])/(1-2*o.settings['s_min'])
         lifted=int(np.count_nonzero(((raw==0)|(raw==1))&~coordinate_mask));raw=np.where(raw==0,floor,np.where(raw==1,1-floor,raw))
@@ -276,7 +276,7 @@ def adam_refine(c,o,steps,masks=None,phase='adam',checkpoint=None):
         m=jnp.zeros_like(z);v=m
     else:
         lifted=sum(int(np.count_nonzero((x==0)&~mask)) for x,mask in zip((c.pi,c.q,c.tau),masks))
-        from model.historical.bandit2 import logits_from_controller
+        from model.base_training.bandit2 import logits_from_controller
         positive=Controller(*[np.where(x==0,floor,x)/np.where(x==0,floor,x).sum(-1,keepdims=True) for x in (c.pi,c.q,c.tau)]) if lifted else c
         # Existing native finite-logit conversion; positive non-boundary probabilities are not clipped.
         z=tuple(jnp.asarray(x) for x in logits_from_controller(positive,floor=np.nextafter(0.,1.)))

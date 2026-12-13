@@ -6,10 +6,10 @@ import copy
 from functools import lru_cache
 import time
 import numpy as np
-from model.historical.bandit2 import Controller
-from model.historical.budget import Budget,LimitReached,pack
-from model.historical.exact_rows import Oracle,DEFAULTS,masks_for,functions as native_functions,stable_coordinates
-from model.historical.conditional_plans import plan_pool,plan_key,install_plan
+from model.base_training.bandit2 import Controller
+from model.base_training.budget import Budget,LimitReached,pack
+from model.base_training.exact_rows import Oracle,DEFAULTS,masks_for,functions as native_functions,stable_coordinates
+from model.base_training.conditional_plans import plan_pool,plan_key,install_plan
 
 SETTINGS=dict(DEFAULTS,plan_moves=10000,seconds=3600.)
 ORACLE_FIELDS=('cache','verified','cache_hits','current','best','bestJ','best_phase','details_cache','phase','events')
@@ -26,7 +26,7 @@ def functions():
     """
     import jax
     import jax.numpy as jnp
-    from model.historical.stable_node import functions as stable_factory
+    from model.base_training.stable_node import functions as stable_factory
     native=native_functions();stable_value=stable_factory()['value']
     def stable_full(logits,reference,mask,floor):
         z=jax.nn.sigmoid(logits);z=z.at[0].set(floor+(1-2*floor)*z[0]);z=jnp.where(mask,reference,z)
@@ -55,10 +55,10 @@ def restore_oracle(payload,budget,observer=None):
     settings=payload['state']['settings'];horizon=settings.get('horizon',4)
     if horizon==4:
         o=Oracle.__new__(Oracle)
-        from model.historical.budget import task
+        from model.base_training.budget import task
         o.t=task()
     else:
-        from model.historical.restart_horizon import HorizonOracle,task_for_horizon,functions as horizon_functions
+        from model.base_training.restart_horizon import HorizonOracle,task_for_horizon,functions as horizon_functions
         if horizon!=10 or settings['coordinates']!='native':raise ValueError('Unsupported restart horizon/coordinates')
         horizon_functions(horizon)
         o=HorizonOracle.__new__(HorizonOracle);o.t=task_for_horizon(horizon)
@@ -87,7 +87,7 @@ def _adam_init(s,o,masks,phase,steps):
     c=s['working'];stable=s['settings']['coordinates']=='stable';floor=s['settings']['boundary_logit_floor']
     reference=tuple(np.asarray(x).copy() for x in (c.pi,c.q,c.tau))
     if stable:
-        from model.historical.stable_node import decode
+        from model.base_training.stable_node import decode
         ref=stable_coordinates(c,s['settings']['s_min'])
         mask=np.r_[np.repeat(masks[0].all(1),3),masks[1].all(-1).ravel(),masks[2].all(1)]
         raw=ref.copy();raw[0]=(raw[0]-s['settings']['s_min'])/(1-2*s['settings']['s_min'])
@@ -96,7 +96,7 @@ def _adam_init(s,o,masks,phase,steps):
         values=expit(z);values[0]=s['settings']['s_min']+(1-2*s['settings']['s_min'])*values[0]
         candidate=decode(np.where(mask,ref,values))
     else:
-        from model.historical.bandit2 import logits_from_controller
+        from model.base_training.bandit2 import logits_from_controller
         ref=reference;mask=masks
         lifted=sum(int(np.count_nonzero((x==0)&~m)) for x,m in zip(reference,masks))
         positive=Controller(*[np.where(x==0,floor,x)/np.where(x==0,floor,x).sum(-1,keepdims=True) for x in reference]) if lifted else c
@@ -118,7 +118,7 @@ def _adam_step(s,o):
     a=s['adam'];stable=s['settings']['coordinates']=='stable';o.phase=a['phase'];o._charge(True)
     if o.t.T==4:kernels=functions()
     else:
-        from model.historical.restart_horizon import functions as horizon_functions
+        from model.base_training.restart_horizon import functions as horizon_functions
         if stable:raise ValueError('Stable-coordinate T10 search has not been registered')
         kernels=horizon_functions(o.t.T)
     if stable:
@@ -135,7 +135,7 @@ def _adam_step(s,o):
     v=jax.tree_util.tree_map(lambda x,y:.999*x+.001*y*y,a['v'],g)
     z=jax.tree_util.tree_map(lambda x,y,w:x-s['settings']['learning_rate']*(y/(1-.9**step))/(jnp.sqrt(w/(1-.999**step))+1e-8),a['z'],m,v)
     if stable:
-        from model.historical.stable_node import decode
+        from model.base_training.stable_node import decode
         values=expit(np.asarray(z));values[0]=s['settings']['s_min']+(1-2*s['settings']['s_min'])*values[0]
         candidate=decode(np.where(a['coordinate_mask'],a['reference'],values))
         arrays=[np.where(mask,old,new) for mask,old,new in zip(a['masks'],a['physical_reference'],(candidate.pi,candidate.q,candidate.tau))]

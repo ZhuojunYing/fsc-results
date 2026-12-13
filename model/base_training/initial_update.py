@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import numpy as np
-from model.historical.bandit2 import Controller,Task,simplex,action_table,exact_metrics
+from model.base_training.bandit2 import Controller,Task,simplex,action_table,exact_metrics
 
 
 @dataclass(frozen=True)
@@ -144,7 +144,7 @@ def gradient_functions(rewards,p1,p2,T,K,mandatory,separate,lr):
 
 
 def realize(raw):
-    from model.historical.bandit2 import softmax
+    from model.base_training.bandit2 import softmax
     arrays=[softmax(x) for x in raw];ordinary=Controller(*arrays[:3])
     return InitialController(ordinary,arrays[3] if len(arrays)==4 else ordinary.q[0])
 
