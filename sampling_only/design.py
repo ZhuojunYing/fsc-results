@@ -44,8 +44,12 @@ def grid(rows,folds):
     return slots,fits,cells
 
 
-def initializer(fit):
-    z = initial_weights()
+def initializer(fit, architecture="features"):
+    if architecture == "mlp":
+        # Each start gets fresh hidden matrices; matching folds/starts share draws across K and SD.
+        seed = np.random.SeedSequence([*fit["perturbation_seed"], 512, 8, 8])
+        return initial_weights(architecture, seed)
+    z = initial_weights(architecture)
     if fit['start']:
         rng=np.random.default_rng(np.random.SeedSequence(fit['perturbation_seed']))
         for name in ('p', 's'):

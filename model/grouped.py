@@ -72,7 +72,7 @@ def objective(pi,G,tau,pay,obs,ids,mask,cost,T,weights,xp,first=None):
     return -xp.sum((-cost+xp.sum(arrival*V,-1))*weights)/xp.sum(weights)
 
 
-def feature_functions(t, worlds, actions):
+def actor_functions(t, worlds, actions):
     import jax
     import jax.numpy as j
 
@@ -81,15 +81,15 @@ def feature_functions(t, worlds, actions):
     pay = j.asarray(t.payoffs(worlds))
     weights = j.ones(len(worlds))
 
-    def loss(z, G, arm, stop, choice, tau):
-        pi, first = actions(z, arm, stop, choice, j)
+    def loss(z, G, actor_inputs, choice, tau):
+        pi, first = actions(z, actor_inputs, choice, xp=j)
         return objective(pi, G, tau, pay, j.asarray(obs), j.asarray(ids), j.asarray(mask),
                          t.opportunity, t.T, weights, j, first=first)
 
-    def flow(z, G, arm, stop, choice, tau):
+    def flow(z, G, actor_inputs, choice, tau):
         from types import SimpleNamespace
 
-        pi, first = actions(z, arm, stop, choice)
+        pi, first = actions(z, actor_inputs, choice)
         c = SimpleNamespace(K=len(pi), pi=pi, q=G, tau=tau)
         result = forward(t, c, first, worlds)["population"]
         return np.array([result["reward"], result["observations"], result["J"]])

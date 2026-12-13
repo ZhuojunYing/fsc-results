@@ -42,7 +42,8 @@ def command(args):
     registry = io.input_path(args.registry)
     doc, entries = catalog(registry)
     if args.action == "lock":
-        return lock_actors(registry, doc, Path(args.fits_dir), Path(args.output))
+        architecture = config.load_config(io.input_path(args.config)).actor if args.config else "features"
+        return lock_actors(registry, doc, Path(args.fits_dir), Path(args.output), architecture)
     if args.action == "summarize":
         from sampling_only.report import summarize
 
@@ -82,6 +83,7 @@ def main(argv=None):
     lock = sub.add_parser("lock")
     lock.add_argument("--fits-dir", required=True)
     lock.add_argument("--output", required=True)
+    lock.add_argument("--config", help="Sampling config for the selected actor architecture (default: features)")
     evaluate = sub.add_parser("transfer")
     evaluate.add_argument("--actor", type=int, required=True)
     reference = sub.add_parser("reference")

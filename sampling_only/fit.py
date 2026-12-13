@@ -21,7 +21,7 @@ def candidate_scores(items, rows, z, fold, config, roles):
         scores = []
         for (c, data), row in zip(items, rows):
             t = task(c.sigma)
-            material, first = transfer.tables(c, data, z)
+            material, first = transfer.tables(c, data, z, config.actor)
             bank = evaluation.visit_bank(t, trials, row["banks"][f"{role}_f{fold}" if fold is not None else role])
             result = evaluation.conditional_trials(t, material, first, bank)
             scores.append(float(result["utility"].mean()))
@@ -34,7 +34,7 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
     by_step = set(checkpoints)
     if not set(ELIGIBLE).issubset(by_step) or min(by_step) < 0 or max(by_step) != config.steps:
         raise ValueError("Provide the original checkpoint steps, including all three eligible milestones")
-    pool = training.Pool(t, items)
+    pool = training.Pool(t, items, config.actor)
 
     keys = ("checkpoint", "validation") if fold is None else (f"checkpoint_f{fold}", f"validation_f{fold}")
     for row in rows:
@@ -42,9 +42,9 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
             raise ValueError("Selection and audit banks require distinct seeds")
     if (folder / "resume.json").is_file():
         state = io.restore(folder, identity)
-        policy.validate_weights(state["z"])
+        policy.validate_weights(state["z"], config.actor)
     else:
-        policy.validate_weights(initial)
+        policy.validate_weights(initial, config.actor)
         state = adam.init(initial)
         if abs(pool.value(state["z"]) - float(pool.independent(state["z"])[2])) > 1e-10:
             raise ValueError("Initial backward objective and independent flow differ")
@@ -95,7 +95,7 @@ def run_pool(args, registry, doc, entries, cfg, config_path):
     roles = (f"checkpoint_f{actor['fold']}", f"validation_f{actor['fold']}")
     rows = [dict(row, banks={role: row["banks"][role] for role in roles}) for row in rows]
     items, paths = calibration.bind_assets(rows, registry)
-    identity = dict(method=policy.METHOD, registry_sha256=io.sha(registry), config_sha256=io.sha(config_path),
+    identity = dict(method=policy.METHODS[cfg.actor], registry_sha256=io.sha(registry), config_sha256=io.sha(config_path),
                     files=paths, actor=actor)
     folder = io.open_run(args.output_dir, identity, args.resume)
     candidates, budgets = [], []
@@ -105,7 +105,7 @@ def run_pool(args, registry, doc, entries, cfg, config_path):
         slot = folder / f"start_{row['start']}"
         slot.mkdir(exist_ok=True)
         result = run(slot, cfg, rows, items, doc["checkpoints"], dict(identity, start=row["start"]),
-                         initial=design.initializer(row), selection_role="validation", fold=actor["fold"])
+                         initial=design.initializer(row, cfg.actor), selection_role="validation", fold=actor["fold"])
         budgets.append(dict(start=row["start"], calls=result["calls"], updates=result["updates"]))
         for record in result["candidates"]:
             candidates.append(dict(record, start=row["start"],
@@ -115,7 +115,7 @@ def run_pool(args, registry, doc, entries, cfg, config_path):
     weights_path = folder / choice["checkpoint"]
     io.verify(dict(paths, **{str(weights_path): choice["sha256"]}))
     weights = io.arrays(weights_path)
-    training_scores = training.Pool(task(actor["sigma"]), items).flow(weights, individual=True)
+    training_scores = training.Pool(task(actor["sigma"]), items, cfg.actor).flow(weights, individual=True)
     scores = [dict(target=row["index"], reward=float(r), observations=float(n), J=float(j))
               for row, (r, n, j) in zip(rows, training_scores)]
     io.write(folder / "selection.json", dict(chosen=choice, candidates=candidates, budgets=budgets,
@@ -123,13 +123,13 @@ def run_pool(args, registry, doc, entries, cfg, config_path):
     return dict(output_dir=str(folder), chosen=choice)
 
 
-def selected_actor(selection, registry_hash, actor):
+def selected_actor(selection, registry_hash, actor, architecture="features"):
     run_path = io.input_path(selection.with_name("run.json"))
     record, run = io.read(selection), io.read(run_path)
     expected = [dict(start=i, calls=20000, updates=6666) for i in range(3)]
     if (record.get("test_used"), record.get("budgets")) != (False, expected):
         raise ValueError("Lock requires three full-budget starts and training-only checkpoint selection")
-    if (run.get("method"), run.get("registry_sha256"), run.get("actor")) != (policy.METHOD, registry_hash, actor):
+    if (run.get("method"), run.get("registry_sha256"), run.get("actor")) != (policy.METHODS[architecture], registry_hash, actor):
         raise ValueError("Selection does not match the registered joint actor and fold")
     candidates = [row for row in record["candidates"] if row["step"] in ELIGIBLE]
     if {(row["start"], row["step"]) for row in candidates} != {
@@ -141,12 +141,12 @@ def selected_actor(selection, registry_hash, actor):
         raise ValueError("Selection receipt differs from the training-fold candidates or scores")
     weights = io.input_path(choice["checkpoint"], selection.parent)
     io.verify({str(weights): choice["sha256"]})
-    policy.validate_weights(io.arrays(weights))
+    policy.validate_weights(io.arrays(weights), architecture)
     return dict(selection=str(selection), selection_sha256=io.sha(selection),
                 run_sha256=io.sha(run_path), weights=str(weights), weights_sha256=choice["sha256"])
 
 
-def lock_actors(registry, doc, fits_dir, output):
+def lock_actors(registry, doc, fits_dir, output, architecture="features"):
     if output.exists():
         raise ValueError("The actor lock already exists")
     digest = io.sha(registry)
@@ -154,15 +154,15 @@ def lock_actors(registry, doc, fits_dir, output):
     for actor in doc["actors"]:
         index = actor["index"]
         path = io.input_path(fits_dir / f"actor_{index}" / "selection.json")
-        selected[str(index)] = selected_actor(path, digest, actor)
-    io.write(output, dict(method=policy.METHOD, registry_sha256=digest, selected=selected))
+        selected[str(index)] = selected_actor(path, digest, actor, architecture)
+    io.write(output, dict(method=policy.METHODS[architecture], registry_sha256=digest, selected=selected))
     return dict(lock=str(output), actors=len(selected))
 
 
 def load_lock(path, registry, doc):
     digest = io.sha(registry)
     locked = io.read(path)
-    if (locked.get("method"), locked.get("registry_sha256")) != (policy.METHOD, digest):
+    if locked.get("method") not in policy.METHODS.values() or locked.get("registry_sha256") != digest:
         raise ValueError("Actor lock belongs to a different registry or method")
     if set(locked["selected"]) != {str(a["index"]) for a in doc["actors"]}:
         raise ValueError("Both folds must be completely locked before held-out evaluation")

@@ -34,32 +34,39 @@ Run one base fit for each SD, K and seed from the plan. The sampling study uses 
 
 ## Sampling-policy transfer
 
-Each shared actor learns five arm-selection weights and six stopping weights. The target supplies its frozen memory router and conditional terminal-choice distributions. For each SD and K, fit on 15 source controllers and transfer zero-shot to held-out controllers at every K. The two folds swap the seed groups. Each fold also fits a universal actor on all 75 training controllers at that SD.
+The feature actor learns five arm-selection weights and six stopping weights. The MLP option uses the full stationary belief as input, with two 8-unit ReLU hidden layers and separate arm-selection and stopping outputs. Both use the target’s frozen memory router and conditional terminal-choice distributions. For each SD and K, fit on 15 source controllers and transfer zero-shot to held-out controllers at every K. The two folds swap the seed groups. Each fold also fits a universal actor on all 75 training controllers at that SD.
 
-The loops below show the full study. Each calibration, fitting, and evaluation loop can be distributed independently. Lock the selections for both folds before evaluating held-out targets.
+Register and calibrate the source cohort once. Both actor options use the same source registry and frozen calibration.
 
 ~~~bash
-sampling=configs/sampling_only/stationary_pooled_z.json
+calibration=configs/sampling_only/stationary_pooled_z.json
 registry=runs/sampling_sources.json
 python -m sampling_only.main register --base-dir runs/base \
   --cache-dir runs/calibrated --output "$registry"
 
 for i in $(seq 0 299); do
-  python -m sampling_only.main calibrate --config "$sampling" --registry "$registry" --index "$i"
+  python -m sampling_only.main calibrate --config "$calibration" --registry "$registry" --index "$i"
 done
+~~~
+
+Choose a sampling configuration and a fresh results directory. For the MLP, set the configuration to `configs/sampling_only/stationary_pooled_mlp.json` and the output to `runs/sampling_mlp`. Each fitting and evaluation loop can be distributed independently. Lock both folds before evaluating the held-out targets.
+
+~~~bash
+sampling=configs/sampling_only/stationary_pooled_z.json
+sampling_run=runs/sampling_features
 for actor in $(seq 0 23); do
   python -m sampling_only.main pool --config "$sampling" --registry "$registry" \
-    --actor "$actor" --output-dir "runs/actors/actor_$actor"
+    --actor "$actor" --output-dir "$sampling_run/actors/actor_$actor"
 done
-python -m sampling_only.main lock --registry "$registry" --fits-dir runs/actors \
-  --output runs/actors.lock.json
+python -m sampling_only.main lock --registry "$registry" --config "$sampling" \
+  --fits-dir "$sampling_run/actors" --output "$sampling_run/actors.lock.json"
 
 for target in $(seq 0 299); do
   python -m sampling_only.main reference --config "$sampling" --registry "$registry" \
-    --lock runs/actors.lock.json --target "$target" \
-    --output-dir "runs/sampling_test/reference/$target"
+    --lock "$sampling_run/actors.lock.json" --target "$target" \
+    --output-dir "$sampling_run/test/reference/$target"
 done
-python - "$registry" > runs/sampling_pairs.txt <<'PYTHON'
+python - "$registry" > "$sampling_run/pairs.txt" <<'PYTHON'
 import json
 import sys
 
@@ -69,11 +76,11 @@ with open(sys.argv[1]) as stream:
 PYTHON
 while read -r actor target; do
   python -m sampling_only.main transfer --config "$sampling" --registry "$registry" \
-    --lock runs/actors.lock.json --actor "$actor" --target "$target" \
-    --output-dir "runs/sampling_test/transfer/$actor/$target"
-done < runs/sampling_pairs.txt
-python -m sampling_only.main summarize --registry "$registry" --lock runs/actors.lock.json \
-  --results-dir runs/sampling_test --output-dir runs/sampling_summary
+    --lock "$sampling_run/actors.lock.json" --actor "$actor" --target "$target" \
+    --output-dir "$sampling_run/test/transfer/$actor/$target"
+done < "$sampling_run/pairs.txt"
+python -m sampling_only.main summarize --registry "$registry" --lock "$sampling_run/actors.lock.json" \
+  --results-dir "$sampling_run/test" --output-dir "$sampling_run/summary"
 ~~~
 
 The summary reports fold and combined matrices, the native full FSC reference, and paired differences on the same targets. A matrix mean is available when all its target evaluations pass certification. Pass `--resume` to rerun an interrupted evaluation with the same test bank. For K64 calibration, use `--workers` with the number of available CPU cores. A previously certified kernel can be reused with `calibrate --kernel FILE --certificate JSON` when the certificate binds the exact selected controller.
@@ -108,7 +115,7 @@ done
 The figure script uses base R and reads the generated result tables.
 
 ~~~bash
-Rscript figures/plot_results.R sampling runs/sampling_summary/transfer_matrices.csv runs/figures
+Rscript figures/plot_results.R sampling "$sampling_run/summary/transfer_matrices.csv" "$sampling_run/figures"
 Rscript figures/plot_results.R memory runs/memory/results/mean_and_seed_SD.csv runs/figures
 ~~~
 
