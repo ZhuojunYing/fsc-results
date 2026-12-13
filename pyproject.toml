@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fsc-results"
+version = "0.1.0"
+description = "Noisy Bandit3 finite-state controllers and policy-transfer analyses"
+requires-python = ">=3.11,<3.12"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["model", "model.*", "sampling_only", "memory_only", "fsc_results", "model_jax", "noisy_fsc_k4"]

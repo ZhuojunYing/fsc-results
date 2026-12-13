@@ -1,0 +1,13 @@
+{
+  "model": {
+    "router": "lookup16",
+    "policy": "factorized",
+    "integration": "analytic_bins16",
+    "sigma": 4.0,
+    "K": 4,
+    "seed": 1,
+    "horizon": 30,
+    "cost": 0.01,
+    "clip_observations": false
+  }
+}

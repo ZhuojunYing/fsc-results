@@ -1,0 +1,1 @@
+"""Synthetic FSC regression fixtures."""

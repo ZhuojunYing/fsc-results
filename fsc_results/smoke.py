@@ -4,24 +4,24 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from fsc_results.memory_transfer import sampling_table
-from fsc_world_decoder import core as decoder
-from model_jax import fsc_disjoint, noisy_bandit3_fsc as native
-from noisy_fsc_capacity import model as replay
-from noisy_fsc_closed_loop import model as closed
-from noisy_fsc_k4.controllers import Controller
-from noisy_fsc_pooled.kernel import Pool
-from noisy_fsc_warmup import features
+from memory_only.arm_tables import sampling_table
+from model import occupancy as decoder
+from model import evaluation, lookup, quadratic
+from memory_only import replay
+from memory_only import closed_loop as closed
+from model.routers import Controller
+from sampling_only.training import Pool
+from sampling_only import features
 
 
 def check():
-    task = native.Task("bandit3", 0.01, 30, sigma=4.0, quadrature_order=128)
+    task = quadratic.Task("bandit3", 0.01, 30, sigma=4.0, quadrature_order=128)
     worlds, _ = decoder.population(task)
-    base = native.initial(task, 4, 1)
-    result = fsc_disjoint.forward(task, base, worlds)
+    base = quadratic.initial(task, 4, 1)
+    result = evaluation.forward(task, base, worlds)
     R, N, J = (result[k].mean() for k in ("reward", "observations", "utility"))
     np.testing.assert_allclose(J, R - task.opportunity * N, rtol=0, atol=1e-10)
-    native.run_function()
+    quadratic.run_function()
 
     # Small synthetic histories using the same R, N, J interface as Stage B.
     rng = np.random.default_rng(11)
@@ -29,7 +29,7 @@ def check():
     hidden = worlds[:len(arms)]
     signals = np.take_along_axis(hidden, arms, axis=1) + task.sigma * rng.normal(size=arms.shape)
     bank = dict(arms=arms, signals=signals, payoffs=task.payoffs(hidden))
-    receiver = replay.initial(task.sigma, 4, 1, receiver=True)
+    receiver = lookup.initial(task.sigma, 4, 1, receiver=True)
     assert set(receiver) == {"router", "stop", "d", "tau"}
     exact = replay.replay_numpy(receiver, bank, task.sigma)
     replay_v = replay.replay_predict(receiver, bank, task.sigma, batch=16)

@@ -1,1 +1,1 @@
-"""Controlled noisy three-arm FSC follow-up; historical runtimes stay immutable."""
+"""Noisy fsc k4 package."""

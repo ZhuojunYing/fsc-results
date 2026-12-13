@@ -1,0 +1,13 @@
+{
+  "model": {
+    "router": "quadratic",
+    "policy": "joint",
+    "integration": "gh128",
+    "sigma": 4.0,
+    "K": 4,
+    "seed": 1,
+    "horizon": 30,
+    "cost": 0.01,
+    "clip_observations": false
+  }
+}

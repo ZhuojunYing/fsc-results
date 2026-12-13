@@ -1,1 +1,1 @@
-"""JAX implementation of the VAE planning trainer."""
+"""Model jax package."""
