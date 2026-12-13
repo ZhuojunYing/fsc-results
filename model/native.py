@@ -1,44 +1,18 @@
-"""Discrete stochastic FSCs for noiseless Bandit3 and disjoint composite arms.
+"""Reward-anchor proposals, objective accounting, and optimizer snapshots."""
 
-The actor sees only its K-state memory. Routing sees memory, sampled node and
-its eight-valued reward. No reward history, visited mask or ordinary clock is
-an input; the mandatory first sample and deadline are external interfaces.
-DP integrates policy/routing randomness exactly conditional on a fixed bank
-of worlds. A sampled bank is not an exact population objective.
-"""
-from functools import lru_cache
-import hashlib
 import numpy as np
-from model.evaluation import forward, forward_reference, simulate, simulate_reference
+
+from model.environment import task
+from model.evaluation import forward
+from model.model import Controller, key_array, pack
 from model.objective import functions
-from model.model import Controller, pack, key_array, initial, action_table
-from model.environment import ReferenceTask as Task, world_bank
-from model.schedules import training_bank, initialize_training_bank, restore_training_bank, refresh_training_bank
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+from model.schedules import (
+    initialize_training_bank, refresh_training_bank, restore_training_bank, training_bank,
+)
 
 
 def plan_pool(seed, move, settings):
-    t = Task(settings['task']); K = settings['K']; A = t.nodes+t.choices
+    t = task(0); K = settings['K']; A = t.nodes+t.choices
     rng = np.random.default_rng(np.random.SeedSequence([seed, move, t.nodes, 981171]))
     actions = np.tile(np.arange(A), int(np.ceil(settings['plans_per_move']/A))); rng.shuffle(actions)
     plans = []; used = {}
@@ -63,7 +37,7 @@ def plan_key(p): return tuple(p[k] for k in sorted(p))
 
 def install_plan(c, p):
     node, action, eta = p['node'], p['action'], p['eta']; N, B = c.q.shape[1:3]; P = c.tau.shape[-1]; A = N+P
-    if not 0 <= node < c.K or not 0 <= action < A or not 0 < eta <= 1: raise ValueError('Invalid disjoint plan')
+    if not 0 <= node < c.K or not 0 <= action < A or not 0 < eta <= 1: raise ValueError('Invalid reward-anchor proposal')
     arrays = [a.copy() for a in (c.pi, c.q, c.tau)]; pi, q, tau = arrays
     masks = [np.zeros_like(a, bool) for a in arrays]
     pi[node] = (1-eta)*pi[node]+eta*np.eye(A)[action]; masks[0][node] = True

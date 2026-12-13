@@ -35,10 +35,9 @@ class Controller:
     @classmethod
     def load(cls, path):
         with np.load(path, allow_pickle=False) as f:
-            if 'routing_encoder' not in f:return cls(f['pi'], f['q'], f['tau'])
-            kind=str(f['routing_encoder'])
-        from model.reward_router import RewardController
-        return RewardController.load(path)
+            if "parameters" in f or "routing_encoder" in f:
+                raise ValueError("Use the quadratic checkpoint loader for a coefficient-based controller")
+            return cls(f["pi"], f["q"], f["tau"])
 
 
 def pack(c): return np.concatenate([a.ravel() for a in (c.pi, c.q, c.tau)])
@@ -49,7 +48,6 @@ def key_array(c):
     # Hashing avoids retaining a multi-MB K128 parameter vector per evaluation.
     h = hashlib.sha256()
     for a in (c.pi, c.q, c.tau): h.update(a.tobytes())
-    for a in getattr(c,'router',()):h.update(a.tobytes())
     if hasattr(c,'parameters'):
         h.update(c.kind.encode());h.update(c.parameters.tobytes())
     return np.frombuffer(h.digest(), dtype=np.uint8)

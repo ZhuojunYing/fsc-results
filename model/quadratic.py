@@ -3,13 +3,13 @@
 One K-state label is the entire persistent memory. Hidden rewards stay fixed;
 each revisit gets independent observation noise. Training integrates routing
 with deterministic Gaussian quadrature (an approximation); simulation uses the
-actual continuous Gaussian interface. Old noiseless tasks are unchanged.
+actual continuous Gaussian interface.
 """
 from functools import lru_cache
 import numpy as np
 from model.environment import Task
-from model.base_training.quadratic_runner import run_function
-from model import native
+from model.model import action_table
+from model.objective import functions as table_functions
 from model import reward_router as routing
 
 
@@ -18,7 +18,7 @@ from model import reward_router as routing
 @lru_cache(maxsize=64)
 def quadrature(sigma,order,clipped):
     """Unclipped GH; clipped GL interior plus exact Gaussian tail atoms."""
-    rewards=np.asarray(routing.ANCHORS[8])
+    rewards=np.asarray(routing.REWARDS)
     if sigma==0:return rewards[:,None],np.ones((8,1))
     if not clipped:
         nodes,weights=np.polynomial.hermite.hermgauss(order)
@@ -65,7 +65,7 @@ def query_selected(c, states, arms, observations):
 
 class QuadraticController(routing.RewardController):
     def __init__(self,pi,parameters,tau,sigma,order=64,clip=False):
-        super().__init__(pi,parameters,tau,'quadratic',routing.ANCHORS[8])
+        super().__init__(pi,parameters,tau)
         if not np.isfinite(sigma) or sigma<0:raise ValueError('Nonnegative observation sigma required')
         object.__setattr__(self,'sigma',float(sigma))
         object.__setattr__(self,'quadrature_order',int(order))
@@ -96,7 +96,7 @@ class QuadraticController(routing.RewardController):
 
 
 def initial(t,K,seed):
-    c=routing.initial(native.Task('bandit3',t.opportunity),K,seed,'quadratic')
+    c=routing.initial(t,K,seed)
     return QuadraticController(c.pi,c.parameters,c.tau,t.sigma,t.quadrature_order,t.clip_observations)
 
 
@@ -109,9 +109,8 @@ def decode(z,reference,masks,c):
 
 
 def install_plan(c,plan):
-    # Preserve the current reward-anchor coefficient proposal, then evaluate its
-    # actual Gaussian-integrated mapping. Hidden rewards never enter execution.
-    raw=routing.RewardController(c.pi,c.parameters,c.tau,'quadratic',c.rewards)
+    # Project the anchor proposal into quadratic coefficients, then integrate the router.
+    raw=routing.RewardController(c.pi,c.parameters,c.tau)
     proposal,masks,scope=routing.install_plan(raw,plan)
     realized=QuadraticController(proposal.pi,proposal.parameters,proposal.tau,
         c.sigma,c.quadrature_order,c.clip_observations)
@@ -122,7 +121,7 @@ def install_plan(c,plan):
 def functions(t,K,worlds,chunk=64):
     import jax
     import jax.numpy as jnp
-    base=native.functions(t,K,worlds,chunk)
+    base=table_functions(t,K,worlds,chunk)
     def full(z,reference,masks,xx,yy,ww):
         pi=jnp.where(masks[0],reference[0],jax.nn.softmax(z[0],-1))
         parameters=jnp.where(masks[1],reference[1],z[1])
@@ -151,7 +150,7 @@ def simulate(t,c,worlds,noise,policy_uniforms,memory_uniforms,role='test'):
     for depth in range(t.T+1):
         ids=np.flatnonzero(alive)
         if not len(ids):break
-        probs=native.action_table(t,c,depth)[state[ids]]
+        probs=action_table(t,c,depth)[state[ids]]
         cdf=np.cumsum(probs,axis=-1);cdf[:,-1]=1.
         actions=(policy_uniforms[ids,depth,None]>=cdf).sum(-1)
         stop=actions>=N;finished=ids[stop]

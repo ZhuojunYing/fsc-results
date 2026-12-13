@@ -1,91 +1,115 @@
-# FSC results code
+# Sampling and memory in finite-state controllers
 
-Run dense quadratic finite-state controllers (FSCs) for noisy Bandit3 from scratch, then use those controllers in two policy analyses. The supported study grid is **K = 4, 8, 16, 32, 64** at **SD4 and SD6**. A controller starts at label zero, charges the first observation, and must choose an arm by observation 30. Utility is normalized reward minus 0.01 per observation.
+This repository trains finite-state controllers (FSCs) for a noisy three-arm bandit and evaluates how their sampling and memory policies transfer across memory capacities. The experiments use K = 4, 8, 16, 32, 64 and observation SD = 4, 6. We report normalized reward, observation count, and utility at a cost of 0.01 per observation.
 
-| Package | Workflow |
-| --- | --- |
-| `model/` | Train the full dense quadratic FSC with the historical GH128 search and choose a checkpoint on the independent checkpoint bank. |
-| `sampling_only/` | Learn stationary arm selection while keeping memory, stopping and terminal choices fixed. Fit individual or pooled actors and transfer their arm weights zero-shot. |
-| `memory_only/` | Learn fresh memory, stopping and choice policies from either recorded observations or a frozen sampling policy acting on the receiver's live memory label. |
+## Installation
 
-The memory-only analyses retain the original 16-bin receiver router in both branches. This is the receiving model from the submitted experiment. The full FSC donors use the dense quadratic router throughout.
+Use Python 3.11 and run the examples from the repository root.
 
-## Install
-
-```bash
+~~~bash
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 export JAX_ENABLE_X64=1 JAX_PLATFORM_NAME=cpu
-```
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+mkdir -p runs
+~~~
 
-Run the commands below from the repository root so the configuration paths resolve.
+## Train the full FSCs
 
-## 1. Train the base FSCs
-
-```bash
-python -m model.main plan --seed-count 5
+~~~bash
+python -m model.main plan --seed-count 30 > runs/base_plan.json
 
 python -m model.main train --config configs/model/dense_quadratic.json \
   --recipe configs/model/quadratic_recipe.json --base-dir runs/base \
   --sigma 4 --K 4 --seed 1
 
+base_fit=runs/base/SD4/K4/seed1
+selected=$(python -c 'import json, sys; from pathlib import Path; p=Path(sys.argv[1]); print(p / json.loads((p/"selection.json").read_text())["selected"]["checkpoint"])' "$base_fit")
 python -m model.main evaluate --config configs/model/dense_quadratic.json \
-  --sigma 4 --K 4 --checkpoint runs/base/SD4/K4/seed1/calls_20000.npz
-```
+  --sigma 4 --K 4 --checkpoint "$selected"
+~~~
 
-The base training implementation is in [`model/base_training/`](model/base_training/). Run each requested slot independently. Five seeds per SD/K cover the matched memory study. Use `--seed-count 30` for the full pooled sampling grid. Source preparation automatically reads each base fit's `selection.json` and verifies its selected checkpoint, which may come from an earlier milestone. The example evaluation explicitly scores the 20,000-call milestone. Use `--resume` only with a trusted local fit directory and its original settings.
+Run one base fit for each SD, K and seed from the plan. The sampling study uses all 300 controllers. The memory study uses seeds 1–5 at every SD/K. Both analyses read the selected checkpoint and verify its hash. A full run is compute-intensive. For an interrupted fit, pass `--resume` with its original options and trusted run directory.
 
-## 2. Sampling only
+## Sampling-policy transfer
 
-```bash
-individual=configs/sampling_only/stationary_single_z.json
-pooled=configs/sampling_only/stationary_pooled_z.json
+Each shared actor learns five arm-selection weights and six stopping weights. The target supplies its frozen memory router and conditional terminal-choice distributions. For each SD and K, fit on 15 source controllers and transfer zero-shot to held-out controllers at every K. The two folds swap the seed groups. Each fold also fits a universal actor on all 75 training controllers at that SD.
 
-python -m sampling_only.main plan > runs/sampling_plan.json
-python -m sampling_only.main register --base-dir runs/base --cache-dir runs/calibrated \
-  --output runs/sampling_sources.json
+The loops below show the full study. Each calibration, fitting, and evaluation loop can be distributed independently. Lock the selections for both folds before evaluating held-out targets.
 
-python -m sampling_only.main calibrate --config "$pooled" \
-  --registry runs/sampling_sources.json --index 0
+~~~bash
+sampling=configs/sampling_only/stationary_pooled_z.json
+registry=runs/sampling_sources.json
+python -m sampling_only.main register --base-dir runs/base \
+  --cache-dir runs/calibrated --output "$registry"
 
-python -m sampling_only.main fit --config "$individual" \
-  --registry runs/sampling_sources.json --index 0 --output-dir runs/individual_0
+for i in $(seq 0 299); do
+  python -m sampling_only.main calibrate --config "$sampling" --registry "$registry" --index "$i"
+done
+for actor in $(seq 0 23); do
+  python -m sampling_only.main pool --config "$sampling" --registry "$registry" \
+    --actor "$actor" --output-dir "runs/actors/actor_$actor"
+done
+python -m sampling_only.main lock --registry "$registry" --fits-dir runs/actors \
+  --output runs/actors.lock.json
 
-python -m sampling_only.main pool --config "$pooled" \
-  --registry runs/sampling_sources.json --actor 0 --output-dir runs/pool_0
+for target in $(seq 0 299); do
+  python -m sampling_only.main reference --config "$sampling" --registry "$registry" \
+    --lock runs/actors.lock.json --target "$target" \
+    --output-dir "runs/sampling_test/reference/$target"
+done
+python - "$registry" > runs/sampling_pairs.txt <<'PYTHON'
+import json
+import sys
 
-python -m sampling_only.main transfer --config "$pooled" \
-  --registry runs/sampling_sources.json --selected runs/pool_0/selection.json \
-  --target 1 --output-dir runs/pooled_transfer_0_1
+with open(sys.argv[1]) as stream:
+    for pair in json.load(stream)["pooled_transfers"]:
+        print(pair["actor"], pair["target"])
+PYTHON
+while read -r actor target; do
+  python -m sampling_only.main transfer --config "$sampling" --registry "$registry" \
+    --lock runs/actors.lock.json --actor "$actor" --target "$target" \
+    --output-dir "runs/sampling_test/transfer/$actor/$target"
+done < runs/sampling_pairs.txt
+python -m sampling_only.main summarize --registry "$registry" --lock runs/actors.lock.json \
+  --results-dir runs/sampling_test --output-dir runs/sampling_summary
+~~~
 
-python -m sampling_only.main summarize runs/pooled_transfer_0_1/report.json
-```
+The summary reports fold and combined matrices, the native full FSC reference, and paired differences on the same targets. A matrix mean is available when all its target evaluations pass certification. Pass `--resume` to rerun an interrupted evaluation with the same test bank. For K64 calibration, use `--workers` with the number of available CPU cores. A previously certified kernel can be reused with `calibrate --kernel FILE --certificate JSON` when the certificate binds the exact selected controller.
 
-Calibrate every source or target needed by a fit or transfer. The example pooled actor uses the first SD4 K4 fold and requires its 15 registered training controllers. Target 1 is in that actor's held-out fold. The individual transfer command uses the individual config and selection receipt. The sampling plan lists all pooled target IDs. Controller indices are shared across both sampling modes.
+## Memory, stopping and choice
 
-The frozen router is certified using adaptive tolerances `1e-10` and `1e-11`. The separate VOI computation uses a stationary joint-world decoder and an independent composite-integration check. Each actor uses 6,666 Adam updates to fit five arm-selection weights. The target controller supplies the original stopping probabilities and terminal choices during transfer. Use fresh output directories for arm-only fits and transfers. Checkpoints from the previous joint sampling/stopping workflow are incompatible. Selection and test use distinct seeds. The pooled actor averages gradients before each update and selects among three starts using training-controller validation. K64 uses grouped reward-index operations and resumable quadrature row blocks. You can use `--workers` for K64 integration after setting `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1` and `MKL_NUM_THREADS=1`.
+Both conditions train a fresh 16-bin lookup receiver. Replay learns from recorded arm choices and observations. Closed-loop acquisition uses a frozen arm-selection table indexed by the receiver’s live memory label.
 
-## 3. Matched memory, stopping and choice
-
-```bash
+~~~bash
 python -m memory_only.main plan > runs/memory_plan.json
 python -m memory_only.main register --config configs/memory_only/matched.json \
   --base-dir runs/base --output-dir runs/memory
 
-python -m memory_only.main prepare --output-dir runs/memory --index 0
-python -m memory_only.main fit --output-dir runs/memory --index 0
-python -m memory_only.main fit --output-dir runs/memory --index 1
+# One donor group, with all five receiving capacities for both methods.
+for source in $(seq 0 5 20); do
+  python -m memory_only.main prepare --output-dir runs/memory --index "$source"
+done
+for fit in $(seq 0 9); do
+  python -m memory_only.main fit --output-dir runs/memory --index "$fit"
+  python -m memory_only.main evaluate --output-dir runs/memory --index "$fit" --split validation
+done
+python -m memory_only.main prepare-test --output-dir runs/memory --index 0
+for fit in $(seq 0 9); do
+  python -m memory_only.main evaluate --output-dir runs/memory --index "$fit" --split test
+done
+~~~
 
-python -m memory_only.main evaluate --output-dir runs/memory --index 0 --split validation
-python -m memory_only.main evaluate --output-dir runs/memory --index 1 --split validation
-```
+`prepare` and `prepare-test` take source IDs. `fit` and `evaluate` take fit IDs. A cross-K closed-loop fit needs both the donor and the same-seed receiving reference prepared. Use `--calibration-dir runs/calibrated` to reuse a matching certified kernel. For the full study, prepare all 50 sources, fit and validate all 500 receivers, prepare each source’s test bank, and evaluate all 500 test fits. Then run `python -m memory_only.main collect --output-dir runs/memory`.
 
-`prepare` takes a source index. `fit` and `evaluate` take a fit index. The plan pairs all donor and receiver capacities within each SD and seed. In the example, fits 0 and 1 compare the two acquisition methods for donor K4, receiver K4, SD4, seed 1. Cross-K closed-loop fits require preparation of the donor and the same-seed full FSC at the receiving K. Pass `--calibration-dir runs/calibrated` to reuse a matching kernel already computed for sampling-only.
+## Figures and method details
 
-After validating the replay fits for a source, prepare its held-out bank with `python -m memory_only.main prepare-test --output-dir runs/memory --index 0`. Then run `evaluate --split test` for each fit after its validation. Once all fits have test reports, `python -m memory_only.main collect --output-dir runs/memory` writes per-seed scores, means and paired contrasts under `runs/memory/results/`.
+The figure script uses base R and reads the generated result tables.
 
-- **Replay** uses full 30-observation histories generated by a donor operating on its own changing memory label. The receiver sees the recorded arms and observations.
-- **Closed loop** uses a frozen time-indexed sampling table. That table chooses arms using the receiver's current memory label as it changes. For cross-K pairs, it projects the donor's arm probabilities through the joint-world space. Both methods start from the same independent receiving draw for a given SD, K and seed.
+~~~bash
+Rscript figures/plot_results.R sampling runs/sampling_summary/transfer_matrices.csv runs/figures
+Rscript figures/plot_results.R memory runs/memory/results/mean_and_seed_SD.csv runs/figures
+~~~
 
-The complete memory grid has 50 base FSCs and 500 receiver fits. The presets contain the original replay budget multipliers and the closed-loop optimizer uses 6,666 updates. See [reproducibility details](docs/reproducibility.md) for exact budgets, inputs and certification.
+These commands create `sampling_SD{4,6}_{reward,N,J}.png` and `memory_SD{4,6}_{reward,N,J}.png`. The workflows above produce the CSV inputs. See [reproducibility details](docs/reproducibility.md) for features, solver settings, bank roles, and result schemas.

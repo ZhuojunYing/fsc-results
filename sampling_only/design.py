@@ -1,7 +1,10 @@
 """Outcome-independent source slots, complementary folds."""
 import numpy as np
 
+from model import adam, io
+
 from model.study import CAPACITIES as KS, SIGMAS as SDS, source_slots
+from sampling_only.policy import METHOD, initial_weights
 
 SPLIT_SEED=20261210
 
@@ -42,8 +45,6 @@ def grid(rows,folds):
 
 
 def initializer(fit):
-    from sampling_only.policy import initial_weights
-
     z = initial_weights()
     if fit['start']:
         rng=np.random.default_rng(np.random.SeedSequence(fit['perturbation_seed']))
@@ -52,5 +53,59 @@ def initializer(fit):
     return z
 
 
-def pilots(fits):
-    return [r['index'] for r in fits if r['sigma']==4. and r['fold']==0 and r['capacity'] in (4,'U') and r['start']==0]
+BANK_ROLES = ("checkpoint_f0", "validation_f0", "checkpoint_f1", "validation_f1", "test")
+CHECKPOINTS = adam.checkpoints(6666, (5000, 10000, 20000), 20000)
+
+
+def plan():
+    rows, folds = sources(), split()
+    actors, starts, pairs = grid(rows, folds)
+    return dict(method=METHOD, sources=rows, split=folds, actors=actors,
+                pooled_starts=starts, pooled_transfers=pairs)
+
+
+def bank_seeds(namespace, index):
+    return {role: int(np.random.SeedSequence([namespace, index, i, 911641]).generate_state(1)[0])
+            for i, role in enumerate(BANK_ROLES)}
+
+
+def catalog(registry):
+    document = io.read(registry)
+    expected = plan()
+    for key in ("method", "split", "actors", "pooled_starts", "pooled_transfers"):
+        if document.get(key) != expected[key]:
+            raise ValueError(f"Source registry differs from the registered protocol in {key}")
+    if document["checkpoints"] != CHECKPOINTS or len(document["sources"]) != len(expected["sources"]):
+        raise ValueError("Source registry has a different checkpoint schedule or cohort size")
+    for row, slot in zip(document["sources"], expected["sources"]):
+        if any(row.get(key) != value for key, value in slot.items()):
+            raise ValueError("Source registry differs from the planned source order")
+        if row["banks"] != bank_seeds(document["namespace"], row["index"]):
+            raise ValueError("Source registry differs from the registered bank seeds")
+        if row["recipe_sha256"] != document["base_recipe_sha256"]:
+            raise ValueError("All source slots must use the same base training recipe")
+    return document, {row["index"]: row for row in document["sources"]}
+
+
+def register(base_dir, cache_dir, output, namespace, base_recipe="configs/model/quadratic_recipe.json"):
+    document = plan()
+    recipe_path = io.input_path(base_recipe)
+    recipe = io.read(recipe_path)
+    if (recipe["settings"]["training_worlds"], recipe["settings"]["refresh_training_worlds"],
+            recipe["milestones"], recipe["checkpoint_trials"]) != (2048, True, [5000, 10000, 20000], 5000):
+        raise ValueError("Use the registered base training bank and cumulative call milestones")
+    recipe_digest = io.sha(recipe_path)
+    used = set()
+    for row in document["sources"]:
+        index = row["index"]
+        banks = bank_seeds(namespace, index)
+        if len(set(banks.values())) != len(banks) or used.intersection(banks.values()):
+            raise ValueError("Bank seed collision. Use another namespace before running any fits.")
+        used.update(banks.values())
+        cache = cache_dir.resolve() / str(index)
+        row.update(base_dir=str(base_dir.resolve()), recipe_sha256=recipe_digest, features=str(cache / "frozen.npz"),
+                   calibration_receipt=str(cache / "calibration.json"), banks=banks)
+    if output.exists():
+        raise ValueError("Source registration already exists. Reuse it to preserve seed pairing.")
+    io.write(output, dict(document, checkpoints=CHECKPOINTS, namespace=namespace, base_recipe_sha256=recipe_digest))
+    return dict(registry=str(output), sources=len(document["sources"]))

@@ -1,37 +1,22 @@
-"""Fixed-K tabu state machine: completed incumbents and exact microstep resume.
+"""Tabu proposals, protected/released Adam, and resumable charged-call steps."""
 
-No file I/O, benchmark, teacher, saved-policy donor or cost sweep in this module.
-"""
 import copy
-from functools import lru_cache
 import time
+
 import numpy as np
-from model.base_training.bandit2 import Controller
-from model.base_training.budget import Budget,LimitReached,pack
-from model.base_training.exact_rows import Oracle,DEFAULTS,masks_for,functions as native_functions,stable_coordinates
-from model.base_training.conditional_plans import plan_pool,plan_key,install_plan
 
-SETTINGS=dict(DEFAULTS,plan_moves=10000,seconds=3600.)
-ORACLE_FIELDS=('cache','verified','cache_hits','current','best','bestJ','best_phase','details_cache','phase','events')
+from model.model import key_array
+from model.native import plan_key, plan_pool, refresh_training_bank
+from model.reward_router import coordinates, masks_for, physical
+from model.base_training.budget import Budget, LimitReached
 
-
-@lru_cache(maxsize=1)
-def functions():
-    """Capture concrete stable constants BEFORE tracing the outer Adam loss.
-
-    Calling the cached stable factory for the first time from inside a jitted
-    loss caches tracer-valued constants in JAX0.4.26. The mathematical loss is
-    unchanged; the new wrapper closes over an already constructed value function.
-    Historical optimizer/evaluator source archives are not modified.
-    """
-    import jax
-    import jax.numpy as jnp
-    from model.base_training.stable_node import functions as stable_factory
-    native=native_functions();stable_value=stable_factory()['value']
-    def stable_full(logits,reference,mask,floor):
-        z=jax.nn.sigmoid(logits);z=z.at[0].set(floor+(1-2*floor)*z[0]);z=jnp.where(mask,reference,z)
-        return stable_value(z,.05)
-    return dict(native,stable_full_vg=jax.jit(jax.value_and_grad(stable_full)))
+SETTINGS = dict(
+    plan_moves=10000, seconds=3600., plans_per_move=12, eta=.5,
+    protection_steps=20, joint_steps=40, tabu_length=4, node_tabu_tenure=1,
+    local_move_probability=.5, coupled_node_probability=.25, coupled_deadline_probability=.25,
+    tie_tolerance=1e-12, learning_rate=.03, boundary_logit_floor=1e-5,
+)
+ORACLE_FIELDS = ('cache','verified','cache_hits','current','best','bestJ','best_phase','details_cache','phase','events')
 
 
 class AtomicBudget(Budget):
@@ -51,22 +36,6 @@ def new_state(c,seed,settings):
         stage='new_move',recent=[],nodes={},pool=[],pool_index=0,trial=None,adam=None,trials=[],microsteps=0,invalid_stable_proposals=0)
 
 
-def restore_oracle(payload,budget,observer=None):
-    settings=payload['state']['settings'];horizon=settings.get('horizon',4)
-    if horizon==4:
-        o=Oracle.__new__(Oracle)
-        from model.base_training.budget import task
-        o.t=task()
-    else:
-        from model.base_training.restart_horizon import HorizonOracle,task_for_horizon,functions as horizon_functions
-        if horizon!=10 or settings['coordinates']!='native':raise ValueError('Unsupported restart horizon/coordinates')
-        horizon_functions(horizon)
-        o=HorizonOracle.__new__(HorizonOracle);o.t=task_for_horizon(horizon)
-    o.settings=settings;o.budget=budget;o.observer=observer
-    for key in ORACLE_FIELDS:setattr(o,key,payload['oracle'][key])
-    return o
-
-
 def snapshot(state,o):
     """All optimizer moments, masks, references, proposal/RNG and oracle caches."""
     return dict(state=state,oracle={k:getattr(o,k) for k in ORACLE_FIELDS},
@@ -82,76 +51,63 @@ def budget_from_snapshot(payload,evaluations,seconds):
 
 def _adam_init(s,o,masks,phase,steps):
     import jax
-    import jax.numpy as jnp
-    from scipy.special import expit,softmax
-    c=s['working'];stable=s['settings']['coordinates']=='stable';floor=s['settings']['boundary_logit_floor']
-    reference=tuple(np.asarray(x).copy() for x in (c.pi,c.q,c.tau))
-    if stable:
-        from model.base_training.stable_node import decode
-        ref=stable_coordinates(c,s['settings']['s_min'])
-        mask=np.r_[np.repeat(masks[0].all(1),3),masks[1].all(-1).ravel(),masks[2].all(1)]
-        raw=ref.copy();raw[0]=(raw[0]-s['settings']['s_min'])/(1-2*s['settings']['s_min'])
-        lifted=int(np.count_nonzero(((raw==0)|(raw==1))&~mask))
-        raw=np.where(raw==0,floor,np.where(raw==1,1-floor,raw));z=np.log(raw)-np.log1p(-raw)
-        values=expit(z);values[0]=s['settings']['s_min']+(1-2*s['settings']['s_min'])*values[0]
-        candidate=decode(np.where(mask,ref,values))
-    else:
-        from model.base_training.bandit2 import logits_from_controller
-        ref=reference;mask=masks
-        lifted=sum(int(np.count_nonzero((x==0)&~m)) for x,m in zip(reference,masks))
-        positive=Controller(*[np.where(x==0,floor,x)/np.where(x==0,floor,x).sum(-1,keepdims=True) for x in reference]) if lifted else c
-        z=tuple(np.asarray(x) for x in logits_from_controller(positive,floor=np.nextafter(0.,1.)))
-        candidate=Controller(*[np.where(m,old,softmax(x,-1)) for m,old,x in zip(masks,reference,z)])
-    o.phase=phase
-    if lifted:
+
+    from model.model import pack
+    from model.quadratic import decode
+    c=s['working'];z,reference,_=coordinates(c,s['settings']['boundary_logit_floor'])
+    candidate=decode(z,reference,masks,c)
+    if not np.allclose(pack(candidate),pack(c),atol=1e-14,rtol=0):
         o.score(candidate);o.confirm(candidate);o.accepted(candidate,phase+'_finite_logit_lift',move=s['move'])
         s['working']=candidate
-    z=jax.tree_util.tree_map(lambda x:np.asarray(x),z)
-    s['adam']=dict(z=z,m=jax.tree_util.tree_map(np.zeros_like,z),v=jax.tree_util.tree_map(np.zeros_like,z),step=0,
-        steps=steps,phase=phase,masks=tuple(masks),coordinate_mask=mask,reference=ref,physical_reference=reference)
+    o.phase=phase
+    s['adam']=dict(z=z,reference=reference,masks=masks,step=0,steps=steps,phase=phase,
+        m=jax.tree_util.tree_map(np.zeros_like,z),v=jax.tree_util.tree_map(np.zeros_like,z),
+        protected_output_start=None)
 
 
 def _adam_step(s,o):
     import jax
+
+    from model.quadratic import decode
     import jax.numpy as jnp
-    from scipy.special import expit,softmax
-    a=s['adam'];stable=s['settings']['coordinates']=='stable';o.phase=a['phase'];o._charge(True)
-    if o.t.T==4:kernels=functions()
-    else:
-        from model.base_training.restart_horizon import functions as horizon_functions
-        if stable:raise ValueError('Stable-coordinate T10 search has not been registered')
-        kernels=horizon_functions(o.t.T)
-    if stable:
-        value,g=kernels['stable_full_vg'](a['z'],jnp.asarray(a['reference']),jnp.asarray(a['coordinate_mask']),s['settings']['s_min'])
-        g=jnp.where(a['coordinate_mask'],0.,g)
-    else:
-        value,g=kernels['full_vg'](a['z'],tuple(jnp.asarray(x) for x in a['reference']),a['masks'])
-        g=tuple(jnp.where(mask,0.,x) for mask,x in zip(a['masks'],g))
+    a=s['adam'];o.phase=a['phase'];o._charge(True)
+    value,g=o.kernels['full_vg'](a['z'],a['reference'],a['masks'])
+    g=jax.tree_util.tree_map(lambda x,m:jnp.where(m,0.,x),g,a['masks'])
     if not np.isfinite(float(value)) or not all(np.isfinite(np.asarray(x)).all() for x in jax.tree_util.tree_leaves(g)):
-        raise ValueError('Nonfinite resumable Adam gradient')
-    if abs(-float(value)-o.score(s['working']))>1e-9:raise ValueError('Adam/physical objective mismatch')
+        raise ValueError('Nonfinite reward-routing gradient')
+    if abs(-float(value)-o.score(s['working']))>1e-9:raise ValueError('Physical/parameter objective mismatch')
     step=a['step']+1
     m=jax.tree_util.tree_map(lambda x,y:.9*x+.1*y,a['m'],g)
     v=jax.tree_util.tree_map(lambda x,y:.999*x+.001*y*y,a['v'],g)
-    z=jax.tree_util.tree_map(lambda x,y,w:x-s['settings']['learning_rate']*(y/(1-.9**step))/(jnp.sqrt(w/(1-.999**step))+1e-8),a['z'],m,v)
-    if stable:
-        from model.base_training.stable_node import decode
-        values=expit(np.asarray(z));values[0]=s['settings']['s_min']+(1-2*s['settings']['s_min'])*values[0]
-        candidate=decode(np.where(a['coordinate_mask'],a['reference'],values))
-        arrays=[np.where(mask,old,new) for mask,old,new in zip(a['masks'],a['physical_reference'],(candidate.pi,candidate.q,candidate.tau))]
-    else:arrays=[np.where(mask,old,softmax(np.asarray(x),-1)) for mask,old,x in zip(a['masks'],a['physical_reference'],z)]
-    candidate=Controller(*arrays);o.score(candidate);o.confirm(candidate)
-    if any(not np.array_equal(old[mask],new[mask]) for old,new,mask in zip(a['physical_reference'],arrays,a['masks'])):
-        raise ValueError('Protected parameter or transition row moved')
-    o.accepted(candidate,a['phase']+'_iterate',move=s['move'],step=step,requested_steps=a['steps'])
+    z=jax.tree_util.tree_map(lambda x,y,w:x-s['settings']['learning_rate']*(y/(1-.9**step))/
+        (jnp.sqrt(w/(1-.999**step))+1e-8),a['z'],m,v)
+    # Frozen variables and moments remain exactly unchanged, even with momentum.
+    z=jax.tree_util.tree_map(lambda new,old,mask:jnp.where(mask,old,new),z,a['z'],a['masks'])
+    m=jax.tree_util.tree_map(lambda x,mask:jnp.where(mask,0.,x),m,a['masks'])
+    v=jax.tree_util.tree_map(lambda x,mask:jnp.where(mask,0.,x),v,a['masks'])
+    candidate=decode(z,a['reference'],a['masks'],s['working'])
+    for old,new,mask in zip(jax.tree_util.tree_leaves(a['reference']),
+        jax.tree_util.tree_leaves(physical(candidate)),jax.tree_util.tree_leaves(a['masks'])):
+        if not np.array_equal(old[mask],new[mask]):raise ValueError('Protected routing parameter moved')
+    o.score(candidate);o.confirm(candidate)
+    norms=[float(np.sqrt(sum(np.square(np.asarray(x)).sum() for x in jax.tree_util.tree_leaves(group)))) for group in g]
+    drift=0.
+    if a['protected_output_start'] is not None and np.any(a['masks'][1][0]):
+        rows=np.any(a['masks'][1][0],axis=-1)
+        drift=float((.5*np.abs(candidate.q[rows]-a['protected_output_start'][rows]).sum(-1)).max())
+    o.accepted(candidate,a['phase']+'_iterate',move=s['move'],step=step,requested_steps=a['steps'],
+        gradient_pi=norms[0],gradient_router=norms[1],gradient_tau=norms[2],protected_output_TV_max=drift)
     s['working']=candidate
     a.update(step=step,z=jax.tree_util.tree_map(np.asarray,z),m=jax.tree_util.tree_map(np.asarray,m),v=jax.tree_util.tree_map(np.asarray,v))
-    o.budget.record(a['phase'],o.verified[pack(candidate).tobytes()]['J'],best_verified_J=o.bestJ,
+    o.budget.record(a['phase'],o.verified[key_array(candidate).tobytes()]['J'],best_verified_J=o.bestJ,
         kind='accepted_resumable_Adam_iterate',move=s['move'],step=step)
 
 
 def advance(s,o):
     """Exactly one recoverable microstep; no wall/budget checks within its body."""
+    from model.quadratic import install_plan
+
+    refresh_training_bank(s, o)
     settings=s['settings'];stage=s['stage'];move=s['move']
     if stage=='new_move':
         if move>=settings['plan_moves']:s['stage']='done';return
@@ -162,14 +118,9 @@ def advance(s,o):
         number=s['pool_index']
         if number==len(s['plans']):s['stage']='choose';return
         plan=s['plans'][number];candidate,masks,scope=install_plan(s['incumbent'],plan)
-        valid=True
-        if settings['coordinates']=='stable':
-            try:stable_coordinates(candidate,settings['s_min'])
-            except ValueError:valid=False;s['invalid_stable_proposals']+=1
-        if valid:
-            J=o.score(candidate,'plan_candidates')
-            forbidden=plan_key(plan) in [p for p,u in s['recent']] or plan['node'] in s['nodes']
-            s['pool'].append(dict(number=number,plan=plan,candidate=candidate,masks=masks,scope=scope,J=J,forbidden=forbidden))
+        J=o.score(candidate,'plan_candidates')
+        forbidden=plan_key(plan) in [p for p,u in s['recent']] or plan['node'] in s['nodes']
+        s['pool'].append(dict(number=number,plan=plan,candidate=candidate,masks=masks,scope=scope,J=J,forbidden=forbidden))
         s['pool_index']+=1
     elif stage=='choose':
         available=[x for x in s['pool'] if not x['forbidden']]
@@ -202,8 +153,8 @@ def advance(s,o):
             improved_downhill_move=bool(trial['protected_downhill'] and improved))
         s['incumbent']=s['working'] if improved else trial['before'];s['working']=s['incumbent']
         o.accepted(s['incumbent'],'plan_final_accept' if improved else 'plan_rollback',move=move,delta_J=trial['trial_final_delta'])
-        o.budget.record('completed_trial',o.verified[pack(s['incumbent']).tobytes()]['J'],best_verified_J=o.bestJ,
-            completed_trial_J=o.verified[pack(s['incumbent']).tobytes()]['J'],move=move,kind='completed_trial_accept' if improved else 'completed_trial_rollback')
+        o.budget.record('completed_trial',o.verified[key_array(s['incumbent']).tobytes()]['J'],best_verified_J=o.bestJ,
+            completed_trial_J=o.verified[key_array(s['incumbent']).tobytes()]['J'],move=move,kind='completed_trial_accept' if improved else 'completed_trial_rollback')
         if trial['installed']:
             s['recent'].append((plan_key(trial['plan']),move+settings['tabu_length']));s['recent']=s['recent'][-settings['tabu_length']:] if settings['tabu_length'] else []
             if settings['node_tabu_tenure']:s['nodes'][trial['plan']['node']]=move+settings['node_tabu_tenure']

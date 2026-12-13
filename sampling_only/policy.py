@@ -2,7 +2,6 @@
 
 import numpy as np
 
-POLICY_HEAD = "sampling_stopping"
 METHOD = "stationary_joint_z_15x15_v1"
 WEIGHT_SIZES = {"p": 5, "s": 6}
 

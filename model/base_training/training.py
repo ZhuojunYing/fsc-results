@@ -60,7 +60,7 @@ def fit(config, recipe, folder, identity):
         o.budget.limit = limit
         state["settings"]["evaluations"] = limit
         o.settings = state["settings"]
-        outcome = quadratic.run_function()(state, o, commit)
+        outcome = tabu.run(state, o, commit)
         checkpoint()
         if outcome != "completed" and o.budget.values <= limit - 10:
             return {"status": "paused", "objective_calls": o.budget.values, "next_milestone": limit}

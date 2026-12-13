@@ -46,35 +46,3 @@ def features(belief, worlds, normalizer, sigma, eps=1e-10, *, integrate=quad_vec
     return arm, stop, dict(errors=errors,mean=mu.tolist(),VPI_all=full,
         units='Payoffs normalized once by the task normalizer; likelihood uses raw rewards and raw observation SD',
         model='Full joint belief, including correlations; full-retention hypothetical feature calculations only')
-
-
-def decoder_diagnostics(t, c, frozen, defined, training_arm, target_arm, training_mass):
-    from model.occupancy import evaluate
-    ev=evaluate(t,c);mass=ev['ordinary_mass'];weights=mass/mass.sum();real=np.nan_to_num(ev['b_ord'])
-    def distances(p,q):
-        middle=(p+q)/2
-        def kl(a,b):return np.sum(np.where(a>0,a*np.log(np.maximum(a,1e-300)/np.maximum(b,1e-300)),0.),-1)
-        return .5*np.abs(p-q).sum(-1),.5*(kl(p,middle)+kl(q,middle))
-    tv,js=distances(frozen,real)
-    stages=[]
-    for depth in range(1,t.T):
-        active=ev['stage_defined'][depth];m=ev['stage_mass'][depth];den=m.sum()
-        _,j=distances(frozen,np.nan_to_num(ev['b_stage'][depth]))
-        stages.append(dict(depth=depth,alive_mass=float(den),JS=float(m@j/den) if den else None))
-    # Fixed task-derived scales, diagnostic only: never used to train the rule.
-    bound=max(abs(np.asarray(t.rewards)))/t.reward_norm
-    scale=np.tile([2*bound,1.,bound,2*bound,2*bound],3)
-    train=training_arm.reshape(len(training_arm),-1)/scale
-    target=target_arm.reshape(len(target_arm),-1)/scale
-    training_exposure=np.asarray(training_mass).copy();training_exposure[0]+=1. # Mandatory first rule invocation.
-    target_exposure=mass.copy();target_exposure[0]+=1.;feature_weights=target_exposure/target_exposure.sum()
-    train=train[training_exposure>1e-12]
-    distance=np.sqrt(((target[:,None]-train[None])**2).sum(-1)).min(-1) if len(train) else np.full(c.K,np.nan)
-    return dict(weighted_TV=float(weights@tv),weighted_JS_nats=float(weights@js),
-        prior_fallback_ordinary_fraction=float(weights[~defined].sum()),initial_uses_prior_fallback=bool(not defined[0]),
-        stage_miscalibration=stages,feature_nearest_source_distance=distance.tolist(),
-        weighted_feature_distance=float(feature_weights@distance),feature_overlap_fraction=float(feature_weights@(distance<1e-8)),
-        feature_exposure_by_state=target_exposure.tolist(),
-        source_feature_scope='Source rule selected-policy decision exposure above 1e-12, including the mandatory first sample; not an online trajectory posterior',
-        feature_distance_scaling='Fixed task-bound scales; all arm features; arm order preserved; no data-dependent normalization',
-        realized_ordinary_mass=mass.tolist())

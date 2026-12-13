@@ -4,6 +4,7 @@ import numpy as np
 from scipy.integrate import quad_vec
 
 from model import frozen, integration, io, occupancy, quadratic, study
+from model.config import ModelConfig
 from model.environment import task
 from model.initialization import factor
 from model.routers import Controller
@@ -12,9 +13,23 @@ from sampling_only import features, policy
 
 def load_controller(path):
     c = quadratic.QuadraticController.load(path)
-    if c.clip_observations:
-        raise ValueError("Use an unclipped reference controller")
+    if c.clip_observations or c.quadrature_order != 128:
+        raise ValueError("Use an unclipped quadratic reference trained with GH128")
     return Controller(c.pi, c.parameters, c.tau, "quadratic", c.sigma, q_override=c.q)
+
+
+def registered_source(row):
+    source, _ = study.selected_base(row["base_dir"], row)
+    folder = study.slot_path(row["base_dir"], row["sigma"], row["K"], row["seed"])
+    run_path, selection_path = folder / "run.json", folder / "selection.json"
+    run, selection = io.read(run_path), io.read(selection_path)
+    model = ModelConfig(**run["model"])
+    if (model.horizon, model.cost, model.clip_observations) != (30, .01, False):
+        raise ValueError(f"Reference controller uses a different task at {folder}")
+    if (run["recipe_sha256"] != row["recipe_sha256"] or
+            [r["allowance"] for r in selection["milestones"]] != [5000, 10000, 20000]):
+        raise ValueError(f"Reference controller uses a different base training recipe at {folder}")
+    return source, (run_path, selection_path)
 
 
 def adaptive_kernel(controller, pooled=False):
@@ -116,16 +131,18 @@ def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, w
     io.save_arrays(path, **data)
     report = dict(method=policy.METHOD, status="passed", source_sha256=io.sha(source_path), feature_sha256=io.sha(path),
                   kernel_digest=io.sha_array(G), sigma=controller.sigma, K=controller.K,
-                  certificate=certificate, features=[p[2] for p in pairs])
+                  certificate=certificate, features=[p[2] for p in pairs],
+                  feature_order=dict(arm=list(features.ARM_FEATURES), stop=list(features.STOP_FEATURES)))
     io.write(folder / "calibration.json", report)
     return report
 
 
 def registered_asset(item, base):
     if "base_dir" in item:
-        source_path, _ = study.selected_base(item["base_dir"], item)
+        source_path, provenance = registered_source(item)
     else:
         source_path = io.input_path(item["source"], base)
+        provenance = ()
     cache = io.input_path(item["features"], base)
     receipt = io.input_path(item["calibration_receipt"], base)
     checks = io.read(receipt)
@@ -148,5 +165,14 @@ def registered_asset(item, base):
         raise ValueError("Nonfinite feature values")
     np.testing.assert_array_equal(data["d"], factor(c.pi)[2])
     np.testing.assert_array_equal(data["tau"], c.tau)
-    files = (source_path, cache, receipt)
+    files = (source_path, cache, receipt, *provenance)
     return c.replace(q_override=data["G"]), data, {str(p): io.sha(p) for p in files}
+
+
+def bind_assets(rows, registry):
+    stack, sources = [], {}
+    for row in rows:
+        c, data, files = registered_asset(row, registry.parent)
+        stack.append((c, data))
+        sources.update(files)
+    return stack, sources

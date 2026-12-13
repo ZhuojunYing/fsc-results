@@ -1,26 +1,6 @@
-"""Controller coordinates and accounting shared by native FSC search."""
+"""Accounting for resumable objective calls."""
+
 import time
-import numpy as np
-from model.base_training.bandit2 import Task, Controller
-from model.reward_support import REWARDS as EIGHT
-
-SHAPES=((2,4),(2,2,8,2),(2,2))
-
-
-def task(cost=.05):
-    return Task(EIGHT,max_observations=4,opportunity=float(cost),mandatory_first_sample=True)
-
-
-def pack(c):
-    if c.pi.shape!=SHAPES[0] or c.q.shape!=SHAPES[1] or c.tau.shape!=SHAPES[2]:
-        raise ValueError('Original independent-deadline K2 controller required')
-    return np.concatenate([x.ravel() for x in (c.pi,c.q,c.tau)])
-
-
-def unpack(x):
-    x=np.asarray(x,dtype=np.float64)
-    if x.shape!=(76,) or not np.isfinite(x).all():raise ValueError('76 finite probability entries required')
-    return Controller(x[:8].reshape(SHAPES[0]),x[8:72].reshape(SHAPES[1]),x[72:].reshape(SHAPES[2]))
 
 
 class LimitReached(Exception):pass
