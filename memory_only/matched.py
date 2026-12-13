@@ -238,35 +238,3 @@ def prepare_test(root, q, row):
         raise ValueError("Test source changed since preparation")
     make_bank(folder, sources.quadratic_source(path, row["sigma"]), q, row, "test")
     return dict(source=row["index"], bank=str(folder/"test.npz"))
-
-
-def collect(root, q):
-    rows, groups = [], {}
-    for row in q["fits"]:
-        report = io.read(io.input_path(fit_folder(root, row["index"])/"test.json"))
-        if report["identity"] != row:
-            raise ValueError("Foreign receiver test report")
-        summary = dict(row, certified=report["certified"], updates=report["updates"],
-                       **{key: report["sampled"][key]["mean"] for key in METRICS})
-        rows.append(summary)
-        groups.setdefault((row["sigma"], row["donor_K"], row["K"], row["method"]), []).append(summary)
-    means, differences = [], []
-    for (sigma, donor, receiver, method), values in sorted(groups.items()):
-        cell = dict(sigma=sigma, donor_K=donor, K=receiver)
-        result = dict(cell, method=method, seed_n=len(values), certified_n=sum(v["certified"] for v in values))
-        for metric in METRICS:
-            sample = np.array([v[metric] for v in values])
-            result[metric] = float(sample.mean())
-            result[f"{metric}_seed_SD"] = float(sample.std(ddof=1)) if len(sample)>1 else None
-        means.append(result)
-        if method == "closed_loop":
-            other = {v["seed"]: v for v in groups[sigma, donor, receiver, "replay"]}
-            for value in values:
-                rv = other[value["seed"]]
-                differences.append(dict(cell, seed=value["seed"], certified=value["certified"] and rv["certified"],
-                                        **{key: value[key] - rv[key] for key in METRICS}))
-    output = root/"results"
-    output.mkdir(exist_ok=True)
-    for name, table in (("by_seed", rows), ("mean_and_seed_SD", means), ("closed_loop_minus_replay", differences)):
-        io.write_csv(output / f"{name}.csv", table)
-    return dict(fits=len(rows), certified=sum(row["certified"] for row in rows), results=str(output))

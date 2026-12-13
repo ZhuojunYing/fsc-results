@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from model import io
-from sampling_only import calibration, design, fit, report, transfer
+from sampling_only import calibration, design, fit, transfer
 from sampling_only.config import DEFAULT_CONFIG, load_config
 
 
@@ -39,8 +39,6 @@ def command(args):
     lock = io.input_path(args.lock)
     locked = fit.load_lock(lock, registry, doc)
     lock_hash = io.sha(lock)
-    if args.action == "summarize":
-        return report.summarize(doc, locked, lock_hash, args.results_dir, args.output_dir)
     target = entry(doc["sources"], args.target)
     actor = entry(doc["actors"], args.actor) if args.action == "transfer" else None
     selected = locked["selected"][str(actor["index"])] if actor else None
@@ -88,15 +86,12 @@ def main(argv=None):
     evaluate = sub.add_parser("transfer")
     evaluate.add_argument("--actor", type=int, required=True)
     reference = sub.add_parser("reference")
-    summary = sub.add_parser("summarize")
-    summary.add_argument("--results-dir", type=Path, required=True)
-    for phase in (pool, lock, evaluate, reference, summary):
+    for phase in (pool, lock, evaluate, reference):
         phase.add_argument("--registry", required=True)
-    for phase in (pool, evaluate, reference, summary):
+    for phase in (pool, evaluate, reference):
         phase.add_argument("--output-dir", type=Path, required=True)
-    for phase in (evaluate, reference, summary):
-        phase.add_argument("--lock", required=True)
     for phase in (evaluate, reference):
+        phase.add_argument("--lock", required=True)
         phase.add_argument("--target", type=int, required=True)
     for phase in (cal, pool, evaluate, reference):
         phase.add_argument("--resume", action="store_true")

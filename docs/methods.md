@@ -1,4 +1,4 @@
-# Reproducibility details
+# Model and experiment methods
 
 ## Task and full FSC
 
@@ -18,7 +18,7 @@ A common seed-slot permutation from RNG seed 20261210 determines the two complem
 
 Each of the three starts draws two Glorot-uniform hidden weight matrices. The output parameters start at zero, with the stopping bias set to `log(.05/.95)`. At each of 6,666 Adam updates, the equally weighted mean of the source controllers’ gradients gives one update at learning rate .03. Training charges 20,000 pooled objective calls. A 5,000-episode checkpoint bank provides diagnostics. The training-fold 10,000-episode validation bank selects among all three starts at checkpoint updates 1,666, 3,332, and 6,666.
 
-The actor lock binds the selected MLP weights for both folds. Each held-out evaluation applies the complete donor MLP to the frozen target beliefs. Native references use their original sampling and stopping probabilities. Each target’s independent 20,000-episode test bank is paired across actors and the native reference. Certification compares continuous-observation simulation against the conditional integrated population result for each metric using five standard errors plus `1e-4`. The result tables include native references, fold-specific and combined means, per-target results, and paired differences relative to matching K. Matrix means are available when all their constituent evaluations pass certification.
+The actor lock binds the selected MLP weights for both folds. Each held-out evaluation applies the complete donor MLP to the frozen target beliefs. Native references use their original sampling and stopping probabilities. Each target’s independent 20,000-episode test bank is paired across actors and the native reference. Certification compares continuous-observation simulation against the conditional integrated population result for each metric using five standard errors plus `1e-4`.
 
 ## Matched memory training
 
@@ -33,4 +33,4 @@ One replay allowance uses 200 epochs, minibatches of 256, gradient clipping and 
 
 Closed-loop training uses 6,666 Adam updates on the dynamic program with a frozen arm table. At depth zero the table uses the donor’s first-arm probabilities. At later decisions the receiver’s label indexes the table. Within a shared donor and receiving reference, the donor’s probabilities are used directly. For cross-capacity pairs, the table projects the donor’s arm selection through its memory distribution under forced continuation and the receiving reference’s alive joint-world belief.
 
-The memory result tables report sampled execution, with analytic results used for checks. Paired contrasts match conditions by SD, donor K, receiver K, and seed. Run directories contain NPZ arrays, JSON receipts, and trusted local optimizer checkpoints for resumption.
+Each evaluation reports sampled execution with analytic checks. Run directories contain NPZ arrays, JSON receipts, and trusted local optimizer checkpoints for resumption.

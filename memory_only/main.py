@@ -21,8 +21,6 @@ def command(args):
     seeds = list(dict.fromkeys(row["seed"] for row in q["sources"]))
     if any(q[key] != value for key, value in matched.plan(seeds).items()):
         raise ValueError("The registered matched grid changed")
-    if args.action == "collect":
-        return matched.collect(root, q)
     if args.index < 0:
         raise ValueError("Use a nonnegative source or fit index from plan")
     if args.action == "prepare":
@@ -55,11 +53,10 @@ def main(argv=None):
     evaluate = sub.add_parser("evaluate")
     evaluate.add_argument("--split", choices=("validation", "test"), required=True)
     test = sub.add_parser("prepare-test")
-    collect = sub.add_parser("collect")
-    for phase in (register, prepare, test, fit, evaluate, collect):
-        phase.add_argument("--output-dir", required=True)
     for phase in (prepare, test, fit, evaluate):
         phase.add_argument("--index", type=int, required=True)
+    for phase in (register, prepare, test, fit, evaluate):
+        phase.add_argument("--output-dir", required=True)
     try:
         result = command(parser.parse_args(argv))
     except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
