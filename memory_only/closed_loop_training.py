@@ -40,7 +40,7 @@ def run(folder, initial, sigma, family, frozen, target, identity, standard=STAND
     certificates=set(CERT_POINTS)|{0,standard//2+1,standard,2*standard,4*standard}
     binding=dict(identity=identity,initial={k:model.digest(v) for k,v in initial.items()},sigma=sigma,family=family,
         sampling=frozen.hashes(),standard=standard,optimizer=dict(rate=learning_rate,beta1=.9,beta2=.999,eps=1e-8),
-        integration=numerics.VERSION,points=points,certificate_points=sorted(certificates))
+        integration=numerics.integration_version(family),points=points,certificate_points=sorted(certificates))
     if (folder/'resume.json').exists():s=restore(folder,binding)
     else:
         if any(folder.iterdir()):raise ValueError('Unbound partial receiving fit; preserve for review')

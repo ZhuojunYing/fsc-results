@@ -24,18 +24,18 @@ The actor lock binds the selected MLP weights for both folds. Each held-out eval
 
 ## Matched memory training
 
-The matched study uses seeds 1–5. Both conditions start from the same independent 16-bin receiver initialization within SD, K and seed. Memory, stopping, ordinary choice and deadline choice are optimized.
+The matched study uses seeds 1–5. For a given router, both conditions start from the same independent receiver initialization within SD, K and seed. The quadratic receiver uses a fresh set of coefficients. The lookup variant projects that draw into 16 bins and shares its stopping and choice initialization. Memory, stopping, ordinary choice and deadline choice are optimized.
 
 | Replay allowance | K4 | K8 | K16 | K32 | K64 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | SD4 | 4× | 4× | 4× | 1× | 1× |
 | SD6 | 1× | 4× | 1× | 1× | 1× |
 
-One replay allowance uses 200 epochs, minibatches of 256, global gradient clipping at 10, and Adam with learning rate .003. Replay uses independent banks of 32,768 training, 5,000 checkpoint, 10,000 validation and 20,000 test episodes. The replay objective marginalizes the receiver state, stopping, and choice over each recorded prefix.
+One replay allowance uses 200 epochs, minibatches of 256, global gradient clipping at 10, and Adam with learning rate .003. Replay uses independent banks of 32,768 training, 5,000 checkpoint, 10,000 validation and 20,000 test episodes. The replay objective marginalizes the receiver state, stopping, and choice over each recorded prefix. Quadratic replay evaluates each transition at the recorded signal.
 
 Closed-loop training uses 6,666 Adam updates at learning rate .03 on the dynamic program with a frozen arm table. At depth zero the table uses the donor’s first-arm probabilities. At later decisions the receiver’s label indexes the table. Within a shared donor and receiving reference, the donor’s probabilities are used directly. For cross-capacity pairs, the table projects the donor’s arm selection through its memory distribution under forced continuation and the receiving reference’s alive joint-world belief.
 
-Each evaluation reports sampled execution with analytic checks. Run directories contain NPZ arrays, JSON receipts, and trusted local optimizer checkpoints for resumption.
+Closed-loop quadratic training integrates its transition probabilities with GH128 at each update. Validation and test integrate the fitted receiver independently at tolerances `1e-10` and `1e-11`, then compare exact probability flow with continuous-observation simulation. The lookup receiver integrates Gaussian bin masses analytically. Run directories contain NPZ arrays, JSON receipts, and trusted local optimizer checkpoints for resumption.
 
 ## Run the full FSC source cohort
 
@@ -151,7 +151,7 @@ done < memory-fits.tsv
 python -m memory_only.main collect
 ~~~
 
-The study config in `configs/memory_only/matched.json` sets the seed list, episode namespace, and replay allowances by SD and receiver K. It defines `training.replay` and `training.closed_loop` budgets, learning rates, and episode-bank settings. It also accepts ordered subsets `sigmas` and `capacities`. Use a distinct `--output-dir` for a changed design or budget. The horizon, cost, and 16-bin geometry are fixed for this experiment.
+The study config in `configs/memory_only/matched.json` sets the receiver router, seed list, episode namespace, and replay allowances by SD and receiver K. It defines `training.replay` and `training.closed_loop` budgets, learning rates, and episode-bank settings. It also accepts ordered subsets `sigmas` and `capacities`. Use a distinct `--output-dir` for a changed design or budget. The horizon and cost are fixed. To reproduce the 16-bin lookup experiment, register it with `--router lookup --output-dir runs/memory_lookup` and pass the same output directory to the remaining commands. Existing registrations use their original router.
 
 Source directories contain the selected-base identity, initial lookup parameters, and the relevant sampling table inputs or episode banks. Closed-loop preparation can reuse a sampling calibration kernel with a matching source digest and certificate. Receiver directories contain `resolved.json`, selected and endpoint weights, validation and test records, and test trials. The aggregate tables include scores by seed, seed means and SDs, and paired closed-loop minus replay differences.
 

@@ -1,4 +1,4 @@
-"""Train lookup memory, stopping and terminal-choice policies under frozen acquisition."""
+"""Train memory, stopping and terminal-choice policies under frozen acquisition."""
 
 import argparse
 import fcntl
@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from memory_only import matched
-from memory_only.config import DEFAULT_CONFIG, training_settings
+from memory_only.config import DEFAULT_CONFIG, DEFAULT_ROUTER, ROUTER_FAMILIES, receiver_family, training_settings
 from model import io, study
 from model.config import require_cpu_float64
 
@@ -15,7 +15,7 @@ BASE = Path("runs/base")
 CALIBRATIONS = Path("runs/calibrated")
 
 
-RECIPE_KEYS = ("seeds", "namespace", "replay_multipliers", "sigmas", "capacities")
+RECIPE_KEYS = ("router", "seeds", "namespace", "replay_multipliers", "sigmas", "capacities")
 
 
 def recipe(args, existing=None):
@@ -26,6 +26,10 @@ def recipe(args, existing=None):
         result["training"] = existing.get("training")
     else:
         result = io.read(DEFAULT_CONFIG)
+    router = args.router or result.get("router", DEFAULT_ROUTER)
+    receiver_family(router)
+    if args.action == "plan":
+        return dict(result, router=router)
     if args.namespace is not None:
         result["namespace"] = args.namespace
     settings = training_settings(result.get("training"))
@@ -35,7 +39,7 @@ def recipe(args, existing=None):
             settings[method]["epochs" if method == "replay" else "steps"] = args.budget
         if args.learning_rate is not None:
             settings[method]["learning_rate"] = args.learning_rate
-    return dict(result, training=training_settings(settings))
+    return dict(result, router=router, training=training_settings(settings))
 
 
 def select_fit(args, q):
@@ -76,7 +80,8 @@ def prepare(root, q, row, workers, cache, parts):
 
 def command(args):
     if args.action == "plan":
-        return matched.configured_plan(io.read(io.input_path(args.config or DEFAULT_CONFIG)))
+        config = recipe(args)
+        return dict(router=config["router"], **matched.configured_plan(config))
     root = args.output_dir.resolve()
     registered = root / "registration.json"
     if args.action == "register":
@@ -88,6 +93,8 @@ def command(args):
 
     registration = io.read(io.input_path(registered))
     q = io.read(root / "experiment.json", sha256=registration["sha256"])
+    q.setdefault("router", "lookup")
+    receiver_family(q["router"])
     if "seeds" not in q:
         q["seeds"] = list(dict.fromkeys(row["seed"] for row in q["sources"]))
     if any(q[key] != value for key, value in matched.configured_plan(q).items()):
@@ -131,13 +138,15 @@ def main(argv=None):
     plan = sub.add_parser("plan", help="list configured acquisition sources and receiver fits")
     register = sub.add_parser("register", help="register the grid for distributed work")
     train = sub.add_parser("train", help="prepare dependencies and train one receiver")
-    prepare = sub.add_parser("prepare", help="prepare lookup initialization and acquisition assets for a source")
+    prepare = sub.add_parser("prepare", help="prepare receiver initialization and acquisition assets for a source")
     fit = sub.add_parser("fit", help="train one index after its dependencies have been prepared")
     evaluate = sub.add_parser("evaluate", help="audit the selected receiver on validation or test episodes")
     test = sub.add_parser("prepare-test", help="generate replay test histories after receiver validation")
     collect = sub.add_parser("collect", help="aggregate the complete receiver test grid")
     for phase in (plan, register, train):
         phase.add_argument("--config", type=Path, help="optional experiment JSON (default: matched.json)")
+        phase.add_argument("--router", choices=tuple(ROUTER_FAMILIES),
+                           help=f"receiver router (default for new studies: {DEFAULT_ROUTER})")
     for phase in (register, train):
         phase.add_argument("--base-dir", type=Path, help="quadratic FSC root (default: runs/base)")
         phase.add_argument("--namespace", type=int, help="episode-bank namespace (default: 20261213)")
@@ -152,7 +161,7 @@ def main(argv=None):
     for phase in (train, evaluate):
         phase.add_argument("--method", choices=("replay", "closed-loop", "closed_loop"), help="frozen acquisition method")
         phase.add_argument("--source-K", type=int, choices=study.CAPACITIES, help="acquisition source capacity")
-        phase.add_argument("--receiver-K", type=int, choices=study.CAPACITIES, help="lookup memory capacity")
+        phase.add_argument("--receiver-K", type=int, choices=study.CAPACITIES, help="receiver memory capacity")
         phase.add_argument("--sigma", type=float, choices=study.SIGMAS, help="Gaussian observation SD (default: 4)")
         phase.add_argument("--seed", type=int, help="matched donor and receiver initialization seed (default: 1)")
     for phase in (prepare, test, fit, evaluate):

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.special import softmax
 
-from model import environment, io, lookup, physical
+from model import environment, io, lookup, physical, quadratic
 from model.diagnostics import draw
 
 
@@ -90,7 +90,7 @@ def bank(n, sigma, world_seed, policy_seed, source, chunk=512, fields=None):
     return {key: np.concatenate([part[key] for part in parts]) for key in (fields or parts[0])}
 
 
-def sample_receiver(z, data, uniforms):
+def sample_receiver(z, data, uniforms, family="L"):
     n = len(data["arms"])
     state = np.zeros(n, int)
     alive = np.ones(n, bool)
@@ -101,7 +101,12 @@ def sample_receiver(z, data, uniforms):
         ids = np.flatnonzero(alive)
         if not len(ids):
             break
-        state[ids] = draw(v["q"][state[ids], data["arms"][ids, t], data["bins"][ids, t]], uniforms[ids, t, 0])
+        arms = data["arms"][ids, t]
+        if family == "Q":
+            probabilities = quadratic.selected_probabilities(z["router"], state[ids], arms, data["signals"][ids, t])
+        else:
+            probabilities = v["q"][state[ids], arms, data["bins"][ids, t]]
+        state[ids] = draw(probabilities, uniforms[ids, t, 0])
         done = ids if t == 29 else ids[uniforms[ids, t, 1] < v["s"][state[ids]]]
         head = v["tau"] if t == 29 else v["d"]
         choice = draw(head[state[done]], uniforms[done, t, 2])

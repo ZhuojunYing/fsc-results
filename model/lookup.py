@@ -6,7 +6,7 @@ import numpy as np
 from scipy.integrate import quad_vec
 from scipy.optimize import brentq
 from scipy.special import ndtr,softmax,expit
-from model import receiver_initial as old_memory
+from model import receiver_initial
 from model.environment import REWARD_VALUES as REWARDS
 from model.integration import normal_pdf
 from model.model import Controller as BaseController
@@ -45,11 +45,9 @@ def projection(parameters,sigma):
 
 
 def initial(sigma,K,seed,receiver=False):
-    # SD4 preserves the canonical archived RNG. SD6 has its own fresh namespace.
-    actual_seed=seed+(1000000 if sigma==6. else 0)
     if receiver:
-        raw=old_memory.initial(K,actual_seed)
-        return dict(router=projection(raw.parameters,sigma),stop=np.full(K,np.log(.05/.95)),d=raw.readout_logits[0].copy(),tau=raw.readout_logits[1].copy())
+        weights = receiver_initial.coordinates(K, sigma, seed)
+        return dict(weights, router=projection(weights["router"], sigma))
     raise ValueError("Lookup initialization is available only for matched memory receivers")
 
 

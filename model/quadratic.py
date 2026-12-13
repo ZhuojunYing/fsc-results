@@ -55,8 +55,12 @@ def integrated_routing(parameters,sigma,order=64,clip=False,*,xp=np):
 
 def query_selected(c, states, arms, observations):
     """Evaluate selected transition rows at raw observations."""
-    features = routing.basis(np.asarray(observations), 2, clamp=c.clip_observations)
-    logits = np.einsum('bf,bfd->bd', features, c.parameters[np.asarray(states), np.asarray(arms)])
+    return selected_probabilities(c.parameters, states, arms, observations, c.clip_observations)
+
+
+def selected_probabilities(parameters, states, arms, observations, clip=False):
+    features = routing.basis(np.asarray(observations), 2, clamp=clip)
+    logits = np.einsum('bf,bfd->bd', features, parameters[np.asarray(states), np.asarray(arms)])
     logits -= logits.max(-1, keepdims=True)
     probabilities = np.exp(logits)
     probabilities /= probabilities.sum(-1, keepdims=True)

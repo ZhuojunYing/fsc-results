@@ -1,4 +1,5 @@
 {
+  "router": "quadratic",
   "namespace": 20261213,
   "seeds": [
     1,

@@ -6,7 +6,16 @@ from model import io
 from model.config import CONFIGS
 
 DEFAULT_CONFIG = CONFIGS / "memory_only" / "matched.json"
-DEFAULT_TRAINING = io.read(DEFAULT_CONFIG)["training"]
+_DEFAULTS = io.read(DEFAULT_CONFIG)
+DEFAULT_TRAINING = _DEFAULTS["training"]
+DEFAULT_ROUTER = _DEFAULTS["router"]
+ROUTER_FAMILIES = {"quadratic": "Q", "lookup": "L"}
+
+
+def receiver_family(router):
+    if router not in ROUTER_FAMILIES:
+        raise ValueError("Receiver router must be quadratic or lookup")
+    return ROUTER_FAMILIES[router]
 
 
 def training_settings(overrides=None):

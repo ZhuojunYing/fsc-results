@@ -3,7 +3,7 @@ from dataclasses import dataclass,replace
 from pathlib import Path
 import numpy as np
 from scipy.special import softmax
-from model import physical as ref
+from model import physical as ref, quadratic
 from model.lookup import geometry
 
 VERSION='closed_loop_frozen_arm_receiver_v1'
@@ -39,8 +39,8 @@ class Sampling:
 def validate(z,family,K=None):
     if set(z)!=set(KEYS):raise ValueError('Train only router, stop, ordinary choice and deadline choice')
     K=len(z['stop']) if K is None else K
-    shapes=dict(router=(K,3,16,K),stop=(K,),d=(K,3),tau=(K,3))
-    if family != 'L' or any(np.shape(z[k])!=v for k,v in shapes.items()):
+    shapes = dict(router=(K, 3, 3 if family == "Q" else 16, K), stop=(K,), d=(K, 3), tau=(K, 3))
+    if family not in ("Q", "L") or any(np.shape(z[k]) != shape for k, shape in shapes.items()):
         raise ValueError('Receiving parameter shapes differ')
     if any(np.asarray(z[k]).dtype!=np.float64 or not np.isfinite(z[k]).all() for k in KEYS):
         raise ValueError('Finite float64 receiving parameters required')
@@ -83,22 +83,26 @@ class Receiver:
     @property
     def q(self):return self.G
     @property
-    def degree(self):return 0
+    def degree(self):return 2 if self.family == 'Q' else 0
     @property
-    def kind(self):return 'lookup_logits16'
+    def kind(self):return 'quadratic' if self.family == 'Q' else 'lookup_logits16'
     @property
     def grid(self):return geometry(self.sigma)[0]
     rewards=tuple(REWARDS);clip=False
     def query_selected(self,states,arms,observations):
+        if self.family == "Q":
+            return quadratic.selected_probabilities(self.router, states, arms, observations)
         b=np.searchsorted(self.grid,observations,side='right')
         return softmax(self.router[np.asarray(states),np.asarray(arms),b],-1)
     def with_G(self,G):return replace(self,G=G)
 
 
 def make(z,sigma,family,G=None,initial=0):
-    K=len(z['stop'])
     if G is None:
-        G=np.einsum('rb,mibj->mirj',geometry(sigma)[1],softmax(z['router'],-1))
+        if family == "Q":
+            G = quadratic.integrated_routing(z["router"], sigma, order=128)
+        else:
+            G = np.einsum("rb,mibj->mirj", geometry(sigma)[1], softmax(z["router"], -1))
     return Receiver({k:np.asarray(v,np.float64).copy() for k,v in z.items()},float(sigma),family,np.asarray(G,np.float64),initial)
 
 
@@ -129,12 +133,21 @@ def jax_kernels(frozen,sigma,family,initial=0):
     if not jax.config.read('jax_enable_x64'):raise ValueError('Float64 required')
     if not 0<=initial<frozen.K:raise ValueError('Initial receiving label out of range')
     A=jax.lax.stop_gradient(jnp.asarray(frozen.A));a0=jax.lax.stop_gradient(jnp.asarray(frozen.a0))
-    bins=jnp.asarray(geometry(sigma)[1]);pay=jnp.asarray(PAY)
-    def integrate(z,nodes,weights):
-        return jnp.einsum('rb,mibj->mirj',bins,jax.nn.softmax(z['router'],-1))
+    pay = jnp.asarray(PAY)
+    if family == "Q":
+        def integrate(z):
+            def memory_row(coefficients):
+                return quadratic.integrated_routing(coefficients[None], sigma, order=128, xp=jnp)[0]
+
+            return jax.lax.map(jax.checkpoint(memory_row), z["router"])
+    else:
+        bins = jnp.asarray(geometry(sigma)[1])
+
+        def integrate(z):
+            return jnp.einsum("rb,mibj->mirj", bins, jax.nn.softmax(z["router"], -1))
     def gather(G):return jnp.stack([G[:,i,OBS[:,i],:].transpose(1,0,2) for i in range(3)],1)
-    def loss(z,nodes,weights):
-        G=integrate(z,nodes,weights);kernel=gather(G)
+    def loss(z):
+        G=integrate(z);kernel=gather(G)
         s=jax.nn.sigmoid(z['stop']);cont=jax.nn.sigmoid(-z['stop'])
         choice=pay@jax.nn.softmax(z['d'],-1).T;terminal=pay@jax.nn.softmax(z['tau'],-1).T
         def step(V,p):

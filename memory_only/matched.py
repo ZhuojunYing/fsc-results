@@ -6,8 +6,8 @@ import numpy as np
 
 from memory_only import arm_tables, closed_loop, closed_loop_evaluation, closed_loop_numerics
 from memory_only import closed_loop_training, replay, sources, timed_evaluation, training
-from memory_only.config import training_settings
-from model import frozen, io, lookup, physical, study
+from memory_only.config import DEFAULT_ROUTER, receiver_family, training_settings
+from model import frozen, io, lookup, physical, receiver_initial, study
 from model.diagnostics import stats
 from model.routers import load_calibration
 
@@ -41,7 +41,9 @@ def configured_plan(recipe):
 
 
 def register(recipe, base_dir, output):
-    recipe = dict(recipe, training=training_settings(recipe.get("training")))
+    router = recipe.get("router", DEFAULT_ROUTER)
+    receiver_family(router)
+    recipe = dict(recipe, router=router, training=training_settings(recipe.get("training")))
     multipliers = recipe["replay_multipliers"]
     grid = configured_plan(recipe)
     values = [multipliers[f"{row['sigma']:g}"][str(row["K"])] for row in grid["sources"]]
@@ -52,7 +54,7 @@ def register(recipe, base_dir, output):
     output.mkdir(parents=True, exist_ok=False)
     io.write(output/"experiment.json", q)
     io.write(output/"registration.json", {"sha256": io.sha(output/"experiment.json")})
-    return dict(output=str(output), sources=len(q["sources"]), fits=len(q["fits"]))
+    return dict(output=str(output), router=router, sources=len(q["sources"]), fits=len(q["fits"]))
 
 
 def seeds(q, index, role):
@@ -129,8 +131,12 @@ def prepare_source(root, q, row, workers, calibration_dir=None, parts=("basis", 
                                               folder/"integration", score, workers)
         save_arrays(folder, "basis", basis(donor, G), dict(identity=identity, kernel=certificate))
     if "initial" in parts and not (folder/"initial.json").exists():
-        init = lookup.initial(row["sigma"], row["K"], row["seed"], receiver=True)
-        save_arrays(folder, "initial", init, dict(identity=identity))
+        router = q.get("router", "lookup")
+        if router == "quadratic":
+            init = receiver_initial.coordinates(row["K"], row["sigma"], row["seed"])
+        else:
+            init = lookup.initial(row["sigma"], row["K"], row["seed"], receiver=True)
+        save_arrays(folder, "initial", init, dict(identity=identity, router=router))
     if "banks" in parts:
         for role in ROLES[:-1]:
             make_bank(folder, donor, q, row, role)
@@ -157,6 +163,9 @@ def arm_table(root, row):
 def fit(root, q, row, resume):
     folder = fit_folder(root, row["index"])
     init, receipt = input_arrays(source_folder(root, row["reference"]), "initial")
+    router = q.get("router", "lookup")
+    family = receiver_family(router)
+    closed_loop.validate(init, family, row["K"])
     identity = dict(row=row, initial=receipt["sha256"], recipe=io.sha(root/"experiment.json"))
     sd = row["sigma"]
     settings = training_settings(q.get("training"))
@@ -172,17 +181,21 @@ def fit(root, q, row, resume):
         identity.update(arm_table=table.hashes(), table_source=table_source)
         multiplier = 1
     folder = io.open_run(folder, identity, resume)
+    geometry = {"bins": 16} if family == "L" else {"degree": 2}
+    integration = (closed_loop_numerics.integration_version(family) if method == "closed_loop"
+                   else "recorded_observations")
     io.write(folder/"resolved.json", dict(
-        row=row, namespace=q["namespace"], task=dict(horizon=30, cost=.01, bins=16),
-        optimizer="adam", training=settings, replay_multiplier=multiplier, inputs=identity,
+        row=row, router=router, namespace=q["namespace"], task=dict(horizon=30, cost=.01, **geometry),
+        optimizer="adam", training=settings, integration=integration, replay_multiplier=multiplier, inputs=identity,
     ))
     if method == "replay":
         recipe = settings["replay"]
-        done = training.replay(folder/"state", init, sd, train, check, recipe["epochs"]*multiplier, recipe, row)
+        done = training.replay(folder/"state", init, sd, train, check, recipe["epochs"]*multiplier, recipe, row,
+                               family=family)
     else:
         recipe = settings["closed_loop"]
         steps = recipe["steps"]
-        done = closed_loop_training.run(folder/"state", init, sd, "L", table, steps, identity,
+        done = closed_loop_training.run(folder/"state", init, sd, family, table, steps, identity,
                                         standard=steps, learning_rate=recipe["learning_rate"])
     if not done:
         return dict(status="paused", index=row["index"])
@@ -206,17 +219,21 @@ def evaluate(root, q, row, split):
         if audit["weights_sha256"] != selection["sha256"]:
             raise ValueError("Test requires a validation report for these selected weights")
     sd = row["sigma"]
+    family = receiver_family(q.get("router", "lookup"))
     if row["method"] == "replay":
-        z, sigma = lookup.load(checkpoint)
-        if sigma != sd:
-            raise ValueError("Receiver checkpoint SD mismatch")
+        if family == "Q":
+            z = closed_loop.load(checkpoint, family)
+        else:
+            z, sigma = lookup.load(checkpoint)
+            if sigma != sd:
+                raise ValueError("Receiver checkpoint SD mismatch")
         data, _ = input_arrays(source_folder(root, row["source"]), split)
         n = len(data["arms"])
-        parts = [replay.replay_numpy(z, {key: value[start:start+512] for key, value in data.items()}, sd)
+        parts = [replay.replay_numpy(z, {key: value[start:start+512] for key, value in data.items()}, sd, family)
                  for start in range(0, n, 512)]
         expected = {key: np.concatenate([part[key] for part in parts]) for key in METRICS}
         rng = np.random.SeedSequence([q["namespace"], row["reference"], row["source"], int(split == "test"), 72392])
-        sampled = sources.sample_receiver(z, data, np.random.default_rng(rng).random((n, 30, 3)))
+        sampled = sources.sample_receiver(z, data, np.random.default_rng(rng).random((n, 30, 3)), family)
         checks = {key: stats(sampled[key] - expected[key]) for key in METRICS}
         for check in checks.values():
             check["passed"] = abs(check["mean"]) <= 5*check["SE"] + 1e-4
@@ -224,10 +241,9 @@ def evaluate(root, q, row, split):
         scores = {key: stats(expected[key]) for key in METRICS}
     else:
         table, _ = arm_table(root, row)
-        z = closed_loop.load(checkpoint, "L")
-        engine = closed_loop_numerics.Engine(sd, "L", table)
-        population, certificate = engine.certify(z)
-        receiver = engine.receiver(z)
+        z = closed_loop.load(checkpoint, family)
+        engine = closed_loop_numerics.Engine(sd, family, table)
+        population, receiver, certificate = engine.evaluate(z, folder/"continuous_kernel")
         sampled = closed_loop_evaluation.bank(trials(q, split), receiver, table,
                                               *seeds(q, row["source"], split))
         expected = closed_loop.population(receiver, table, forward=True)

@@ -40,3 +40,12 @@ def initial(K,seed):
     p=rng.normal(0,.03,(K,3,3,K));p[:,:,0]=rng.normal(0,.5,(K,3,K))
     p-=p.mean(-1,keepdims=True)
     return Memory(p,rng.normal(0,.03,(2,K,3)))
+
+
+
+def coordinates(K, sigma, seed):
+    """Draw shared receiver heads and quadratic routing coefficients."""
+    actual_seed = seed + (1000000 if sigma == 6. else 0)
+    raw = initial(K, actual_seed)
+    return dict(router=raw.parameters.copy(), stop=np.full(K, np.log(.05 / .95)),
+                d=raw.readout_logits[0].copy(), tau=raw.readout_logits[1].copy())
