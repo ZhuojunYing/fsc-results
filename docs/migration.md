@@ -1,0 +1,5 @@
+# Fresh-run scope
+
+The previous local refactor commit `4f4747d` retained experimental variants and legacy import aliases for archival use. This version keeps the dense quadratic base pipeline and the current K4–K64 stationary sampling and matched-memory studies. Old experiment launchers, plots, BMPS, the full lookup FSC workflow and old pickle module paths remain available through Git history.
+
+The matched memory pipeline follows the source, arm-table projection, common initialization and study geometry in the producing matched-memory workflow. The replay budget table comes from the selected Stage B rows of the saved `means_and_SD.csv`, plus the registered 1× extension for K64. The two analysis workflows now consume only base fits generated locally with the public CLI. The sampling grid extends the complementary fold design to all five capacities. The shared quadratic recipe uses fresh initialization and an independent checkpoint bank; old continuation manifests are outside the portable pipeline.

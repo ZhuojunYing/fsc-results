@@ -1,0 +1,1 @@
+{"sampling": {"variant": "stationary_pooled_z", "steps": 6666, "learning_rate": 0.03, "checkpoint_trials": 5000, "validation_trials": 10000, "test_trials": 20000}}
