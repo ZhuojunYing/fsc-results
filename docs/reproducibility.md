@@ -8,9 +8,9 @@ The portable recipe uses the historical GH128 mixed-call tabu search plus protec
 
 ## Stationary sampling transfer
 
-The stationary decoder aggregates reference occupancy at ordinary decision depths 1–29. Unvisited labels use the uniform joint prior. Five arm features and six stop features are shared across arms and labels. Frozen Gaussian transition integration and hypothetical VOI integration are separate calculations with their own checks.
+The stationary decoder aggregates reference occupancy at ordinary decision depths 1–29. Unvisited labels use the uniform joint prior. Five arm features are shared across arms and labels. Fitting updates only the conditional arm-selection weights. Frozen Gaussian transition integration and hypothetical VOI integration are separate calculations with their own checks.
 
-Individual weights are chosen on the 5,000-trial checkpoint bank and audited on 10,000 validation trials. Pooled weights use complementary 15/15 seed folds for each capacity and noise level. Each fold includes a separate pooled-across-capacities actor with 75 training controllers. The 24 actors each use three starts. Three selection-eligible checkpoints are at updates 1666, 3332 and 6666. Each held-out test uses 20,000 trials. Zero-shot transfer holds both weight vectors fixed and keeps the target's memory and readouts. Summaries label same-controller, held-out same-K, and cross-K pairs.
+Individual weights are chosen on the 5,000-trial checkpoint bank and audited on 10,000 validation trials. Pooled weights use complementary 15/15 seed folds for each capacity and noise level. Each fold includes a separate pooled-across-capacities actor with 75 training controllers. The 24 actors each use three starts. Three selection-eligible checkpoints are at updates 1666, 3332 and 6666. Each held-out test uses 20,000 trials. Zero-shot transfer applies the five learned arm weights and preserves the target's memory, ordinary stopping probabilities, terminal choices and deadline readout. The mandatory first observation uses the learned arm distribution. Changing the sequence of visited memory states can still change the average number of observations. Summaries label same-controller, held-out same-K, and cross-K pairs.
 
 ## Matched replay and closed-loop acquisition
 

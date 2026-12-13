@@ -1,4 +1,4 @@
-"""Calibrate, fit, pool and transfer frozen-memory sampling and stopping policies."""
+"""Calibrate, fit, pool and transfer arm-selection policies with fixed stopping."""
 
 import argparse
 import json
@@ -36,6 +36,8 @@ def summarized(reports):
     groups = {}
     seen = set()
     for row in reports:
+        if row.get("policy_head") != policy.POLICY_HEAD:
+            raise ValueError("Summaries require arm-only sampling reports")
         if not row["certified"]:
             raise ValueError("A transfer evaluation failed its registered numerical check")
         identity = (tuple(row["donor_indices"]), row["target"])
@@ -60,6 +62,8 @@ def selected_actor(args, registry_hash):
     if record.get("test_used") is not False:
         raise ValueError("Use a selection receipt made without the test bank")
     run = io.read(receipt.with_name("run.json"))
+    if run.get("policy_head") != policy.POLICY_HEAD:
+        raise ValueError("Select a fresh arm-only fit. Older joint sampling/stopping fits are incompatible.")
     choice = record["chosen"]
     weights = io.input_path(choice["checkpoint"], receipt.parent)
     digest = choice["sha256"]
@@ -128,7 +132,7 @@ def command(args):
 
     registry = io.input_path(args.registry)
     doc, entries = catalog(registry)
-    identity.update(registry_sha256=io.sha(registry))
+    identity.update(registry_sha256=io.sha(registry), policy_head=policy.POLICY_HEAD)
     actors, starts, _ = design.grid(design.sources(), design.split())
     if args.action == "fit":
         require_cpu_float64()
@@ -169,7 +173,7 @@ def command(args):
             slot.mkdir(exist_ok=True)
             start_identity = dict(identity, start=row["start"])
             result = fit.run(slot, cfg, rows, items, doc["checkpoints"], start_identity,
-                             initial=design.initializer(fit.RUNTIME, row), selection_role="validation", fold=actor["fold"])
+                             initial=design.initializer(row), selection_role="validation", fold=actor["fold"])
             for record in result["candidates"]:
                 results.append(dict(record, start=row["start"],
                                     checkpoint=str(Path(slot.name) / record["checkpoint"])))
@@ -191,13 +195,11 @@ def command(args):
     c, data = items[0]
     t = task(c.sigma)
     z = io.arrays(weights_path)
-    if set(z) != set(fit.COMPONENTS):
-        raise ValueError("Z requires exactly both registered sampling and stopping weight vectors")
-    candidate, table = transfer.tables(fit.RUNTIME, c, data, z)
-    population = transfer.forward(t, candidate, table["first"], data["worlds"])["population"]
+    candidate, first = transfer.tables(c, data, z)
+    population = transfer.forward(t, candidate, first, data["worlds"])["population"]
     bank = evaluation.visit_bank(t, cfg.test_trials, row["banks"]["test"])
-    trials = evaluation.conditional_trials(t, candidate, table["first"], bank)
-    expected = transfer.forward(t, candidate, table["first"], bank["worlds"])
+    trials = evaluation.conditional_trials(t, candidate, first, bank)
+    expected = transfer.forward(t, candidate, first, bank["worlds"])
     checks = {key: stats(trials[key] - expected[key]) for key in trials}
     for check in checks.values():
         check["passed"] = abs(check["mean"]) <= 5 * check["SE"] + 1e-4
@@ -211,7 +213,7 @@ def command(args):
             views.append("matched_seed")
         if relation != "own":
             views.append("held_out")
-    result = dict(sigma=c.sigma, donor_K=donor_run["source_K"], test_K=c.K, relation=relation, views=views,
+    result = dict(policy_head=policy.POLICY_HEAD, sigma=c.sigma, donor_K=donor_run["source_K"], test_K=c.K, relation=relation, views=views,
                   donor_indices=donor_run["sources"], target=args.target, test_seed=row["banks"]["test"], weight_sha256=weight_hash,
                   population=population, checks=checks, certified=all(r["passed"] for r in checks.values()),
                   **{key: float(y.mean()) for key, y in trials.items()})

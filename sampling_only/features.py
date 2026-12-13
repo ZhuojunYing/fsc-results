@@ -2,10 +2,8 @@
 import numpy as np
 from scipy.integrate import quad_vec
 from model.integration import fixed_rule
-from sampling_only.policy import initial_weights, probabilities, materialize, rule_kernel
 
 ARM_FEATURES=('mean_minus_best_mean','P_best_ties_split','reward_SD','VOI','VPI_arm')
-STOP_FEATURES=('intercept','best_mean','max_VOI','max_VPI_arm','VPI_all','top_two_mean_gap')
 
 
 def features(belief, worlds, normalizer, sigma, eps=1e-10, *, integrate=quad_vec):
@@ -40,23 +38,13 @@ def features(belief, worlds, normalizer, sigma, eps=1e-10, *, integrate=quad_vec
         voi.append(max(0.,one));vpi.append(max(0.,item));errors.append(dict(adaptive=float(max(error,more)),independent=difference))
     full=float(b@R.max(-1)-best)
     if max(vpi)>full+1e-8:raise ValueError('Item/full perfect-information ordering failed')
-    ordered=np.sort(mu)
     arm=np.stack((mu-best,pbest,sd,voi,vpi),-1)
-    stop=np.array([1.,best,max(voi),max(vpi),max(0.,full),ordered[-1]-ordered[-2]])
-    return arm,stop,dict(errors=errors,mean=mu.tolist(),VPI_all=full,
+    return arm,dict(errors=errors,mean=mu.tolist(),VPI_all=full,
         units='Payoffs normalized once by the task normalizer; likelihood uses raw rewards and raw observation SD',
         model='Full joint belief, including correlations; full-retention hypothetical feature calculations only')
 
 
-
-
-
-
-
-
-
-
-def decoder_diagnostics(t, c, frozen, defined, training_arm, target_arm, training_mass, training_stop=None, target_stop=None):
+def decoder_diagnostics(t, c, frozen, defined, training_arm, target_arm, training_mass):
     from model.occupancy import evaluate
     ev=evaluate(t,c);mass=ev['ordinary_mass'];weights=mass/mass.sum();real=np.nan_to_num(ev['b_ord'])
     def distances(p,q):
@@ -74,10 +62,6 @@ def decoder_diagnostics(t, c, frozen, defined, training_arm, target_arm, trainin
     scale=np.tile([2*bound,1.,bound,2*bound,2*bound],3)
     train=training_arm.reshape(len(training_arm),-1)/scale
     target=target_arm.reshape(len(target_arm),-1)/scale
-    if training_stop is not None and target_stop is not None:
-        stop_scale=np.array([bound,2*bound,2*bound,2*bound,2*bound])
-        train=np.c_[train,np.asarray(training_stop)[:,1:]/stop_scale]
-        target=np.c_[target,np.asarray(target_stop)[:,1:]/stop_scale]
     training_exposure=np.asarray(training_mass).copy();training_exposure[0]+=1. # Mandatory first rule invocation.
     target_exposure=mass.copy();target_exposure[0]+=1.;feature_weights=target_exposure/target_exposure.sum()
     train=train[training_exposure>1e-12]
@@ -88,5 +72,5 @@ def decoder_diagnostics(t, c, frozen, defined, training_arm, target_arm, trainin
         weighted_feature_distance=float(feature_weights@distance),feature_overlap_fraction=float(feature_weights@(distance<1e-8)),
         feature_exposure_by_state=target_exposure.tolist(),
         source_feature_scope='Source rule selected-policy decision exposure above 1e-12, including the mandatory first sample; not an online trajectory posterior',
-        feature_distance_scaling='Fixed task-bound scales; full arm and stop features except constant intercept; arm order preserved; no data-dependent normalization',
+        feature_distance_scaling='Fixed task-bound scales; all arm features; arm order preserved; no data-dependent normalization',
         realized_ordinary_mass=mass.tolist())

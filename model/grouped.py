@@ -72,17 +72,26 @@ def objective(pi,G,tau,pay,obs,ids,mask,cost,T,weights,xp,first=None):
     return -xp.sum((-cost+xp.sum(arrival*V,-1))*weights)/xp.sum(weights)
 
 
-def feature_functions(old,t,K):
+def feature_functions(t, worlds, actions):
     import jax
     import jax.numpy as j
-    worlds,_=old.population(t);obs=t.observations(worlds);ids,mask=groups(obs);pay=j.asarray(t.payoffs(worlds))
-    def loss(z,G,F,H,d,tau):
-        p,s,cont=old.features.probabilities(z,F,H,j)
-        return objective(j.concatenate((cont[:,None]*p,s[:,None]*d),-1),G,tau,pay,j.asarray(obs),j.asarray(ids),j.asarray(mask),t.opportunity,t.T,j.ones(len(worlds)),j,first=p[0])
-    def flow(z,G,F,H,d,tau):
-        p,s,cont=old.features.probabilities(z,F,H,np)
+
+    obs = t.observations(worlds)
+    ids, mask = groups(obs)
+    pay = j.asarray(t.payoffs(worlds))
+    weights = j.ones(len(worlds))
+
+    def loss(z, G, arm, continuation, terminal, tau):
+        pi, first = actions(z, arm, continuation, terminal, j)
+        return objective(pi, G, tau, pay, j.asarray(obs), j.asarray(ids), j.asarray(mask),
+                         t.opportunity, t.T, weights, j, first=first)
+
+    def flow(z, G, arm, continuation, terminal, tau):
         from types import SimpleNamespace
-        c=SimpleNamespace(K=K,pi=np.c_[cont[:,None]*p,s[:,None]*d],q=G,tau=tau)
-        r=forward(t,c,p[0],worlds)['population']
-        return np.array([r['reward'],r['observations'],r['J']])
-    return dict(vg=jax.jit(jax.value_and_grad(loss)),value=jax.jit(loss),flow=flow)
+
+        pi, first = actions(z, arm, continuation, terminal)
+        c = SimpleNamespace(K=len(pi), pi=pi, q=G, tau=tau)
+        result = forward(t, c, first, worlds)["population"]
+        return np.array([result["reward"], result["observations"], result["J"]])
+
+    return dict(vg=jax.jit(jax.value_and_grad(loss)), value=jax.jit(loss), flow=flow)

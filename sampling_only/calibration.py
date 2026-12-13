@@ -64,8 +64,8 @@ def pooled_features(*args):
         audit.append(dict(factors=[8, 16], difference=difference, error=max(r[1] for r in results)))
         return results[-1]
 
-    arm, stop, report = features.features(*args, integrate=refine)
-    return arm, stop, dict(report, numerical_refinement=audit)
+    arm, report = features.features(*args, integrate=refine)
+    return arm, dict(report, numerical_refinement=audit)
 
 
 def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, pooled=False, workers=1):
@@ -99,13 +99,13 @@ def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, p
     calculate = pooled_features if pooled else features.features
     pairs = [calculate(b, worlds, t.reward_norm, t.sigma) for b in B]
     data = dict(G=G, B=B, defined=defined, arm=np.asarray([p[0] for p in pairs]),
-                stop=np.asarray([p[1] for p in pairs]), worlds=worlds,
+                worlds=worlds,
                 original_ordinary_mass=ev["ordinary_mass"])
     path = folder / "frozen.npz"
     io.save_arrays(path, **data)
     report = dict(status="passed", source_sha256=io.sha(source_path), feature_sha256=io.sha(path),
                   kernel_digest=io.sha_array(G), sigma=controller.sigma, K=controller.K,
-                  certificate=certificate, features=[p[2] for p in pairs])
+                  certificate=certificate, features=[p[1] for p in pairs])
     io.write(folder / "calibration.json", report)
     return report
 
@@ -129,9 +129,9 @@ def registered_asset(item, base):
     integration.valid_rows(data["G"])
     worlds, _ = occupancy.population(task(c.sigma))
     np.testing.assert_array_equal(data["worlds"], worlds)
-    if data["arm"].shape != (c.K, 3, 5) or data["stop"].shape != (c.K, 6):
+    if data["arm"].shape != (c.K, 3, 5):
         raise ValueError("Wrong feature dimensions")
-    if not np.isfinite(data["arm"]).all() or not np.isfinite(data["stop"]).all():
+    if not np.isfinite(data["arm"]).all():
         raise ValueError("Nonfinite feature values")
     files = (source_path, cache, receipt)
     return c.replace(q_override=data["G"]), data, {str(p): io.sha(p) for p in files}

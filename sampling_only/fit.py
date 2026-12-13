@@ -1,17 +1,13 @@
 """One shared feature-weight update at a time, with original selection banks."""
 
-from types import SimpleNamespace
-
 import numpy as np
 
-from model import adam, evaluation, io, occupancy
+from model import adam, evaluation, io
 from model.environment import task
-from sampling_only import features, policy, training, transfer
+from sampling_only import policy, training, transfer
 
 
 ELIGIBLE = (1666, 3332, 6666)
-COMPONENTS = ("p", "s")
-RUNTIME = SimpleNamespace(population=occupancy.population, features=features)
 
 
 def candidate_scores(items, rows, z, fold, config, roles):
@@ -22,9 +18,9 @@ def candidate_scores(items, rows, z, fold, config, roles):
         scores = []
         for (c, data), row in zip(items, rows):
             t = task(c.sigma)
-            material, table = transfer.tables(RUNTIME, c, data, z)
+            material, first = transfer.tables(c, data, z)
             bank = evaluation.visit_bank(t, trials, row["banks"][f"{role}_f{fold}" if fold is not None else role])
-            result = evaluation.conditional_trials(t, material, table["first"], bank)
+            result = evaluation.conditional_trials(t, material, first, bank)
             scores.append(float(result["utility"].mean()))
         values[role+"_utility"] = float(np.mean(scores))
     return values
@@ -37,28 +33,21 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
         raise ValueError("Provide the original checkpoint steps, including all three eligible milestones")
     if fold is None:
         c, data = items[0]
-        if c.K == 64:
-            from model.initialization import factor
+        kernels = training.functions(t, c.K)
+        args = training.inputs(c, data)
 
-            kernels = training.functions(RUNTIME, t, c.K)
-            args = (c.q, data["arm"], data["stop"], factor(c.pi)[2], c.tau)
-            def vg(z):
-                return kernels["vg"](z, *args)
+        def vg(z):
+            return kernels["vg"](z, *args)
 
-            def initial_objective(z):
-                return -float(kernels["value"](z, *args))
-        else:
-            kernels = policy.rule_kernel(t, c, data["worlds"], data["arm"], data["stop"])
-            vg = kernels["vg"]
+        def initial_objective(z):
+            return -float(kernels["value"](z, *args))
 
-            def initial_objective(z):
-                return -float(kernels["value"](z))
         def independent(z):
-            candidate = policy.materialize(c, z, data["arm"], data["stop"])
-            return float(evaluation.forward(t, candidate, data["worlds"])["utility"].mean())
+            candidate, first = transfer.tables(c, data, z)
+            return float(evaluation.forward(t, candidate, data["worlds"], first=first)["utility"].mean())
         objective = independent
     else:
-        pool = training.Pool(RUNTIME, t, items)
+        pool = training.Pool(t, items)
         vg = pool.vg
         objective = pool.value
         def independent(z):
@@ -70,7 +59,9 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
             raise ValueError("Selection and audit banks require distinct seeds")
     if (folder / "resume.json").is_file():
         state = io.restore(folder, identity)
+        policy.validate_weights(state["z"])
     else:
+        policy.validate_weights(initial)
         state = adam.init(initial)
         if abs(initial_objective(state["z"]) - independent(state["z"])) > 1e-10:
             raise ValueError("Initial backward objective and independent flow differ")

@@ -5,7 +5,7 @@ Run dense quadratic finite-state controllers (FSCs) for noisy Bandit3 from scrat
 | Package | Workflow |
 | --- | --- |
 | `model/` | Train the full dense quadratic FSC with the historical GH128 search and choose a checkpoint on the independent checkpoint bank. |
-| `sampling_only/` | Learn stationary sampling and stopping weights while freezing memory and terminal choices. Fit individual or pooled actors, then transfer both weights zero-shot to another frozen controller. |
+| `sampling_only/` | Learn stationary arm selection while keeping memory, stopping and terminal choices fixed. Fit individual or pooled actors and transfer their arm weights zero-shot. |
 | `memory_only/` | Learn fresh memory, stopping and choice policies from either recorded observations or a frozen sampling policy acting on the receiver's live memory label. |
 
 The memory-only analyses retain the original 16-bin receiver router in both branches. This is the receiving model from the submitted experiment. The full FSC donors use the dense quadratic router throughout.
@@ -36,7 +36,7 @@ python -m model.main evaluate --config configs/model/dense_quadratic.json \
 
 The base training implementation is in [`model/base_training/`](model/base_training/). Run each requested slot independently. Five seeds per SD/K cover the matched memory study. Use `--seed-count 30` for the full pooled sampling grid. Source preparation automatically reads each base fit's `selection.json` and verifies its selected checkpoint, which may come from an earlier milestone. The example evaluation explicitly scores the 20,000-call milestone. Use `--resume` only with a trusted local fit directory and its original settings.
 
-## 2. Sampling and stopping only
+## 2. Sampling only
 
 ```bash
 individual=configs/sampling_only/stationary_single_z.json
@@ -64,7 +64,7 @@ python -m sampling_only.main summarize runs/pooled_transfer_0_1/report.json
 
 Calibrate every source or target needed by a fit or transfer. The example pooled actor uses the first SD4 K4 fold and requires its 15 registered training controllers. Target 1 is in that actor's held-out fold. The individual transfer command uses the individual config and selection receipt. The sampling plan lists all pooled target IDs. Controller indices are shared across both sampling modes.
 
-The frozen router is certified using adaptive tolerances `1e-10` and `1e-11`. The separate VOI computation uses a stationary joint-world decoder and an independent composite-integration check. Each actor uses 6,666 Adam updates. Selection and test use distinct seeds. The pooled actor averages gradients before each update and selects among three starts using training-controller validation. K64 uses grouped reward-index operations and resumable quadrature row blocks. You can use `--workers` for K64 integration after setting `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1` and `MKL_NUM_THREADS=1`.
+The frozen router is certified using adaptive tolerances `1e-10` and `1e-11`. The separate VOI computation uses a stationary joint-world decoder and an independent composite-integration check. Each actor uses 6,666 Adam updates to fit five arm-selection weights. The target controller supplies the original stopping probabilities and terminal choices during transfer. Use fresh output directories for arm-only fits and transfers. Checkpoints from the previous joint sampling/stopping workflow are incompatible. Selection and test use distinct seeds. The pooled actor averages gradients before each update and selects among three starts using training-controller validation. K64 uses grouped reward-index operations and resumable quadrature row blocks. You can use `--workers` for K64 integration after setting `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1` and `MKL_NUM_THREADS=1`.
 
 ## 3. Matched memory, stopping and choice
 

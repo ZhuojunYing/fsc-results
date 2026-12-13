@@ -1,32 +1,35 @@
 """Memory-bounded per-K kernels, averaged gradients and ONE shared Adam update."""
 import numpy as np
-from sampling_only import transfer as model
+from model.occupancy import population
+from sampling_only import policy, transfer
 
 
-def functions(old,t,K):
+def functions(t, K):
+    import jax
+
+    if not jax.config.read("jax_enable_x64"):
+        raise ValueError("Float64 required")
+    worlds, _ = population(t)
     if K == 64:
         from model.grouped import feature_functions
 
-        return feature_functions(old, t, K)
-    import jax
+        return feature_functions(t, worlds, policy.actions)
     import jax.numpy as j
-    if not jax.config.read('jax_enable_x64'):raise ValueError('Float64 required')
-    worlds,_=old.population(t);obs=t.observations(worlds);R=j.asarray(t.payoffs(worlds))
-    def tables(z,G,F,H,d,tau):
-        p,s,cont=old.features.probabilities(z,F,H,j)
-        pi=j.concatenate((cont[:,None]*p,s[:,None]*d),-1)
+    obs=t.observations(worlds);R=j.asarray(t.payoffs(worlds))
+    def tables(z,G,arm,continuation,terminal):
+        pi,first=policy.actions(z,arm,continuation,terminal,j)
         kernels=j.stack([G[:,i,obs[:,i],:].transpose(1,0,2) for i in range(3)],1)
         transition=j.einsum('mi,wimn->wmn',pi[:,:3],kernels)
-        first=j.einsum('i,win->wn',p[0],kernels[:,:,0,:])
+        first=j.einsum('i,win->wn',first,kernels[:,:,0,:])
         return pi,transition,first
-    def loss(z,G,F,H,d,tau):
-        pi,T,first=tables(z,G,F,H,d,tau)
+    def loss(z,G,arm,continuation,terminal,tau):
+        pi,T,first=tables(z,G,arm,continuation,terminal)
         immediate=R@pi[:,3:].T-t.opportunity*pi[:,:3].sum(-1)[None,:]
         def step(V,_):return immediate+j.einsum('wmn,wn->wm',T,V),None
         V,_=jax.lax.scan(step,R@tau.T,None,length=t.T-1)
         return -j.mean(-t.opportunity+j.sum(first*V,-1))
-    def flow(z,G,F,H,d,tau):
-        pi,T,rho=tables(z,G,F,H,d,tau)
+    def flow(z,G,arm,continuation,terminal,tau):
+        pi,T,rho=tables(z,G,arm,continuation,terminal)
         def step(carry,_):
             mass,reward,N=carry
             reward+=j.sum((mass@pi[:,3:])*R,-1)
@@ -38,15 +41,18 @@ def functions(old,t,K):
     return dict(vg=jax.jit(jax.value_and_grad(loss)),value=jax.jit(loss),flow=jax.jit(flow))
 
 
+def inputs(c, data):
+    return c.q, data["arm"], c.pi[:, :3].sum(axis=-1), c.pi[:, 3:], c.tau
+
+
 class Pool:
-    def __init__(self,old,t,items):
-        from model.initialization import factor
+    def __init__(self,t,items):
         if not items:raise ValueError('Empty router pool')
-        self.old=old;self.t=t;self.items=items;self.n=len(items);self.kernels={}
+        self.t=t;self.items=items;self.n=len(items);self.kernels={}
         self.inputs=[]
         for c,data in items:
-            if c.K not in self.kernels:self.kernels[c.K]=functions(old,t,c.K)
-            self.inputs.append((c.K,(np.asarray(c.q),data['arm'],data['stop'],factor(c.pi)[2],np.asarray(c.tau))))
+            if c.K not in self.kernels:self.kernels[c.K]=functions(t,c.K)
+            self.inputs.append((c.K, inputs(c, data)))
     def vg(self,z):
         value=0.;g={k:np.zeros_like(v) for k,v in z.items()}
         for K,args in self.inputs:
@@ -62,7 +68,7 @@ class Pool:
     def independent(self,z):
         values=[]
         for c,data in self.items:
-            candidate,table=model.tables(self.old,c,data,z)
-            p=model.forward(self.t,candidate,table['first'],data['worlds'])['population']
+            candidate,first=transfer.tables(c,data,z)
+            p=transfer.forward(self.t,candidate,first,data['worlds'])['population']
             values.append([p[k] for k in ('reward','observations','J')])
         return np.asarray(values).mean(0)
