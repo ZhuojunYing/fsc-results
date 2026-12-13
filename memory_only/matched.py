@@ -1,17 +1,16 @@
 """Fresh five-seed matched memory study, with separate replay and live acquisition."""
 
-import csv
 from pathlib import Path
 
 import numpy as np
 
 from memory_only import arm_tables, closed_loop, closed_loop_evaluation, closed_loop_numerics
-from memory_only import closed_loop_training, replay, sources, training
+from memory_only import closed_loop_training, replay, sources, timed_evaluation, training
 from memory_only.config import STAGE_B
 from model import frozen, io, lookup, physical, study
 from model.diagnostics import stats
+from model.routers import load_calibration
 
-SEEDS = (1, 2, 3, 4, 5)
 METHODS = ("replay", "closed_loop")
 METRICS = ("reward", "N", "J")
 ROLES = ("train", "checkpoint", "validation", "test")
@@ -19,8 +18,10 @@ FIELDS = ("arms", "signals", "bins", "payoffs")
 CLOSED_LOOP_STEPS = 6666
 
 
-def plan():
-    slots = study.source_slots(SEEDS)
+def plan(seeds):
+    if not seeds or list(seeds) != sorted(set(seeds)) or any(type(seed) is not int or seed < 1 for seed in seeds):
+        raise ValueError("Provide an increasing list of distinct positive receiver seeds")
+    slots = study.source_slots(seeds)
     indices = {(row["sigma"], row["K"], row["seed"]): row["index"] for row in slots}
     rows = []
     for donor in slots:
@@ -38,7 +39,7 @@ def register(config, base_dir, output, namespace=None):
     values = [multipliers[f"{sigma:g}"][str(K)] for sigma in study.SIGMAS for K in study.CAPACITIES]
     if any(m not in (1, 2, 4) for m in values) or any(multipliers[f"{sd:g}"]["64"] != 1 for sd in study.SIGMAS):
         raise ValueError("Replay requires the registered 1x/2x/4x choices and K64 uses 1x")
-    q = dict(plan(), **recipe, base_dir=str(Path(base_dir).resolve()))
+    q = dict(plan(recipe["seeds"]), **recipe, base_dir=str(Path(base_dir).resolve()))
     if namespace is not None:
         q["namespace"] = namespace
     output.mkdir(parents=True, exist_ok=False)
@@ -59,8 +60,7 @@ def trials(role):
 def input_arrays(folder, name):
     path = folder/f"{name}.npz"
     receipt = io.read(io.input_path(path.with_suffix(".json")))
-    io.verify({str(path): receipt["sha256"]})
-    return io.arrays(path), receipt
+    return io.arrays(path, sha256=receipt["sha256"]), receipt
 
 
 def save_arrays(folder, name, values, info):
@@ -108,14 +108,10 @@ def prepare_source(root, q, row, workers, calibration_dir=None):
     donor = sources.quadratic_source(source, row["sigma"])
     if not (folder/"basis.json").exists():
         if calibration_dir:
-            index = next(r["index"] for r in study.source_slots(range(1, 31))
-                         if (r["sigma"], r["K"], r["seed"]) == (row["sigma"], row["K"], row["seed"]))
-            array = calibration_dir/str(index)/"frozen.npz"
-            receipt = io.read(io.input_path(array.with_name("calibration.json")))
-            if (receipt["status"], receipt["source_sha256"], receipt["feature_sha256"]) != (
-                    "passed", digest, io.sha(array)):
-                raise ValueError("Frozen kernel cache does not match the selected donor")
-            G = io.arrays(array)["G"]
+            slot = study.slot_path(calibration_dir, row["sigma"], row["K"], row["seed"])
+            array = slot / "calibration.npz"
+            data, receipt = load_calibration(array, array.with_suffix(".json"), digest)
+            G = data["G"]
             certificate = receipt["certificate"]
         else:
             def score(values):
@@ -185,7 +181,7 @@ def evaluate(root, q, row, split):
     if selection["row"] != row:
         raise ValueError("Receiver checkpoint identity changed")
     checkpoint = folder/selection["selected"]
-    io.verify({str(checkpoint): selection["sha256"]})
+    io.verify_hash(checkpoint, selection["sha256"])
     if split == "test":
         audit = io.read(io.input_path(folder/"validation.json"))
         if audit["weights_sha256"] != selection["sha256"]:
@@ -217,7 +213,7 @@ def evaluate(root, q, row, split):
                                               *seeds(q, row["source"], split))
         expected = closed_loop.population(receiver, table, forward=True)
         try:
-            checks = closed_loop_evaluation.check(sampled, expected)
+            checks = timed_evaluation.check(sampled, expected)
             certified = True
         except ValueError as error:
             checks, certified = {"error": str(error)}, False
@@ -272,8 +268,5 @@ def collect(root, q):
     output = root/"results"
     output.mkdir(exist_ok=True)
     for name, table in (("by_seed", rows), ("mean_and_seed_SD", means), ("closed_loop_minus_replay", differences)):
-        with (output/f"{name}.csv").open("w", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=list(table[0]))
-            writer.writeheader()
-            writer.writerows(table)
+        io.write_csv(output / f"{name}.csv", table)
     return dict(fits=len(rows), certified=sum(row["certified"] for row in rows), results=str(output))

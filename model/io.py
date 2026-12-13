@@ -1,59 +1,95 @@
 """Atomic JSON and file hashes shared by the FSC trainers."""
+import csv
 import hashlib
 import json
 import os
 import pickle
-import numpy as np
 from pathlib import Path
 
-def read(path):return json.loads(Path(path).read_text())
+import numpy as np
+
+
+def read(path, *, sha256=None):
+    if sha256 is not None:
+        verify_hash(path, sha256)
+    return json.loads(Path(path).read_text())
 
 
 def sha(path):
-    h=hashlib.sha256()
-    with Path(path).open('rb') as f:
-        for block in iter(lambda:f.read(1048576),b''):h.update(block)
-    return h.hexdigest()
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1048576), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
-def write(path,value):
-    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True);temporary=path.with_suffix(path.suffix+'.tmp')
-    temporary.write_text(json.dumps(value,indent=2,allow_nan=False)+'\n');temporary.replace(path)
+def write(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.replace(path)
+
+
+def verify_hash(path, digest):
+    if sha(path) != digest:
+        raise ValueError(f"Bound file changed: {path}")
 
 
 def verify(files):
-    for path,digest in files.items():
-        if sha(path)!=digest:raise ValueError('Bound file changed: '+str(path))
+    for path, digest in files.items():
+        verify_hash(path, digest)
 
 
-def save_state(folder,state,identity):
-    pointer=folder/'resume.json';old=read(pointer)['file'] if pointer.exists() else None;path=folder/('state_b.pkl' if old=='state_a.pkl' else 'state_a.pkl');tmp=path.with_suffix('.tmp')
-    with tmp.open('wb') as f:pickle.dump(dict(identity=identity,state=state),f,protocol=5);f.flush();os.fsync(f.fileno())
-    tmp.replace(path);write(pointer,dict(file=path.name,sha256=sha(path)))
+def write_csv(path, rows):
+    with Path(path).open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
-def restore(folder,identity):
-    pointer=read(folder/'resume.json')
-    if pointer['file'] not in ('state_a.pkl','state_b.pkl'):raise ValueError('Invalid local optimizer checkpoint name')
-    path=folder/pointer['file']
-    if sha(path)!=pointer['sha256']:raise ValueError('Corrupt optimizer checkpoint')
-    with path.open('rb') as f:payload=pickle.load(f)
-    if payload['identity']!=identity:raise ValueError('Foreign logical fit, sources, data, optimizer or schedule')
-    return payload['state']
+def save_state(folder, state, identity):
+    pointer = folder / "resume.json"
+    previous = read(pointer)["file"] if pointer.exists() else None
+    path = folder / ("state_b.pkl" if previous == "state_a.pkl" else "state_a.pkl")
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("wb") as stream:
+        pickle.dump(dict(identity=identity, state=state), stream, protocol=5)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    write(pointer, dict(file=path.name, sha256=sha(path)))
 
 
-def sha_array(a):
-    import hashlib
-    if a is None:return None
-    a=np.asarray(a);return hashlib.sha256(str((a.shape,a.dtype)).encode()+a.tobytes()).hexdigest()
+def restore(folder, identity):
+    pointer = read(folder / "resume.json")
+    if pointer["file"] not in ("state_a.pkl", "state_b.pkl"):
+        raise ValueError("Invalid local optimizer checkpoint name")
+    path = folder / pointer["file"]
+    verify_hash(path, pointer["sha256"])
+    with path.open("rb") as stream:
+        payload = pickle.load(stream)
+    if payload["identity"] != identity:
+        raise ValueError("Optimizer checkpoint identity differs from the registered run")
+    return payload["state"]
+
+
+def sha_array(array):
+    if array is None:
+        return None
+    array = np.asarray(array)
+    geometry = str((array.shape, array.dtype)).encode()
+    return hashlib.sha256(geometry + array.tobytes()).hexdigest()
 
 
 def digest_arrays(values):
-    import hashlib
-    h=hashlib.sha256()
+    digest = hashlib.sha256()
     for key in sorted(values):
-        a=np.asarray(values[key]);h.update(key.encode());h.update(str((a.shape,a.dtype)).encode());h.update(a.tobytes())
-    return h.hexdigest()
+        array = np.asarray(values[key])
+        digest.update(key.encode())
+        digest.update(str((array.shape, array.dtype)).encode())
+        digest.update(array.tobytes())
+    return digest.hexdigest()
 
 
 def input_path(value, base=None):
@@ -67,8 +103,11 @@ def input_path(value, base=None):
     return path
 
 
-def arrays(path):
-    with np.load(input_path(path), allow_pickle=False) as archive:
+def arrays(path, *, sha256=None):
+    path = input_path(path)
+    if sha256 is not None:
+        verify_hash(path, sha256)
+    with np.load(path, allow_pickle=False) as archive:
         return {name: archive[name].copy() for name in archive.files}
 
 

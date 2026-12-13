@@ -1,7 +1,7 @@
-"""Exact grouped world DP. Never construct a [world,arm,K,K] transition.
+"""Exact DP grouped by arm and reward category.
 
-Padded reward groups have zero-weight entries; destinations are NEVER truncated.
-Training-world duplicates are represented by their exact empirical weights.
+Padded entries have zero weight. Each group propagates across every destination label,
+with duplicate training worlds weighted by their empirical frequency.
 """
 import numpy as np
 
@@ -70,28 +70,3 @@ def objective(pi,G,tau,pay,obs,ids,mask,cost,T,weights,xp,first=None):
     V,_=jax.lax.scan(jax.checkpoint(step),pay@tau.T,None,length=T-1)
     arrival=sum(first[a]*G[0,a,obs[:,a],:] for a in range(3))
     return -xp.sum((-cost+xp.sum(arrival*V,-1))*weights)/xp.sum(weights)
-
-
-def actor_functions(t, worlds, actions):
-    import jax
-    import jax.numpy as j
-
-    obs = t.observations(worlds)
-    ids, mask = groups(obs)
-    pay = j.asarray(t.payoffs(worlds))
-    weights = j.ones(len(worlds))
-
-    def loss(z, G, actor_inputs, choice, tau):
-        pi, first = actions(z, actor_inputs, choice, xp=j)
-        return objective(pi, G, tau, pay, j.asarray(obs), j.asarray(ids), j.asarray(mask),
-                         t.opportunity, t.T, weights, j, first=first)
-
-    def flow(z, G, actor_inputs, choice, tau):
-        from types import SimpleNamespace
-
-        pi, first = actions(z, actor_inputs, choice)
-        c = SimpleNamespace(K=len(pi), pi=pi, q=G, tau=tau)
-        result = forward(t, c, first, worlds)["population"]
-        return np.array([result["reward"], result["observations"], result["J"]])
-
-    return dict(vg=jax.jit(jax.value_and_grad(loss)), value=jax.jit(loss), flow=flow)

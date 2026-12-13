@@ -1,31 +1,57 @@
-"""Stationary feature-policy configuration with registered source assets."""
+"""Cohort, optimization, and simulation settings for pooled sampling transfer."""
 
+import math
 from dataclasses import dataclass
 
-from model.io import read
-from sampling_only.policy import METHODS
+from model import adam, io, study
+
+DEFAULT_CONFIG = "configs/sampling_only/pooled.json"
 
 
 @dataclass(frozen=True)
 class SamplingConfig:
-    variant: str
-    steps: int = 6666
-    learning_rate: float = .03
-    checkpoint_trials: int = 5000
-    validation_trials: int = 10000
-    test_trials: int = 20000
-    actor: str = "features"
+    sigmas: list[float]
+    capacities: list[int]
+    train_seeds_per_fold: int
+    split_seed: int
+    starts: int
+    steps: int
+    learning_rate: float
+    checkpoint_calls: list[int]
+    checkpoint_trials: int
+    validation_trials: int
+    test_trials: int
 
     def __post_init__(self):
-        if self.actor not in METHODS:
-            raise ValueError("Choose the features or mlp actor")
-        if self.variant != "stationary_pooled_z":
-            raise ValueError("Use the stationary_pooled_z configuration")
-        if (self.steps, self.learning_rate, self.checkpoint_trials, self.validation_trials, self.test_trials) != (
-            6666, .03, 5000, 10000, 20000
-        ):
-            raise ValueError("Historical stationary preset requires its original budget and trial counts")
+        for name, allowed in (("sigmas", study.SIGMAS), ("capacities", study.CAPACITIES)):
+            values = getattr(self, name)
+            if not values or values != [value for value in allowed if value in values]:
+                raise ValueError(f"Choose ordered, distinct {name} from {allowed}")
+        counts = (self.train_seeds_per_fold, self.starts, self.steps,
+                  self.checkpoint_trials, self.validation_trials, self.test_trials)
+        if any(type(count) is not int or count < 1 for count in counts):
+            raise ValueError("Cohort, start, step, and trial counts must be positive integers")
+        if not math.isfinite(self.learning_rate) or self.learning_rate <= 0:
+            raise ValueError("Learning rate must be positive and finite")
+        if (not self.checkpoint_calls or any(type(calls) is not int for calls in self.checkpoint_calls)
+                or self.checkpoint_calls != sorted(set(self.checkpoint_calls))
+                or self.checkpoint_calls[0] < 2 or self.checkpoint_calls[-1] != self.call_budget):
+            raise ValueError("Checkpoint call milestones must increase through the final charged call")
+        if len(self.eligible_steps) != len(set(self.eligible_steps)):
+            raise ValueError("Checkpoint call milestones must select distinct optimizer updates")
+
+    @property
+    def call_budget(self):
+        return 2 + 3 * self.steps
+
+    @property
+    def eligible_steps(self):
+        return [(calls - 2) // 3 for calls in self.checkpoint_calls]
+
+    @property
+    def checkpoints(self):
+        return adam.checkpoints(self.steps, self.checkpoint_calls, self.call_budget)
 
 
 def load_config(path):
-    return SamplingConfig(**read(path)["sampling"])
+    return SamplingConfig(**io.read(io.input_path(path)))

@@ -100,8 +100,7 @@ def run(folder,initial,sigma,family,frozen,target,identity,standard=STANDARD,ses
                 s['milestones'][str(m)]=dict(updates=u,calls=s['calls'],attempted_calls=s['attempted_calls'],
                     selected_step=s['best_step'],best_J=s['best_J'],endpoint_J=engine.metrics(s['z'])['J'])
             if u in s['certified_steps']:
-                # Anchor includes this exact optimizer state AND its prefix
-                # selection. A restored fit never adopts another seed's moments.
+                # Save the certified optimizer state with its selected prefix checkpoint.
                 drain();commit();anchor(folder,s,binding)
             if u>=target:break
             if time.monotonic()-started>session_seconds or (max_updates is not None and u-first_step>=max_updates):

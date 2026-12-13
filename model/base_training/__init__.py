@@ -1,1 +1,1 @@
-"""Historical package."""
+"""Dense quadratic FSC training."""

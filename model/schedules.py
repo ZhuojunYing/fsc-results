@@ -1,4 +1,4 @@
-"""Deterministic historical bank refresh and lookup schedules."""
+"""Deterministic training-bank refresh and replay budget milestones."""
 import hashlib
 import numpy as np
 from model.environment import world_bank
@@ -63,12 +63,4 @@ def refresh_training_bank(state, oracle):
         worlds_sha256=digest, kind='incumbent_rebased')
 
 
-STANDARD=6666
-
-
-MILESTONES=(1,2,4)
-
-
-def decision(gains,threshold=.002):
-    if not gains or not np.isfinite(gains).all():raise ValueError('All preregistered probes required')
-    return 4 if any(g>threshold for g in gains) else 1
+MILESTONES = (1, 2, 4)

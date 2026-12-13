@@ -1,6 +1,5 @@
 """Single categorical memory, continuous observations and external count only."""
 import numpy as np
-from memory_only.sources import exogenous
 from memory_only.sampling import posterior
 from model.diagnostics import draw
 from memory_only.sampling import rank_weights
@@ -42,36 +41,12 @@ def generate(data,source,tables):
         true_rank=true_rank,posterior_rank=posterior_rank)
 
 
-def bank(n,source,tables,world_seed,policy_seed,chunk=512):
-    data=exogenous(n,source.sigma,world_seed,policy_seed);parts=[]
-    for first in range(0,n,chunk):
-        last=min(n,first+chunk)
-        small={k:v[first:last] if isinstance(v,np.ndarray) else v for k,v in data.items()}
-        parts.append(generate(small,source,tables))
-    return {k:np.concatenate([p[k] for p in parts]) for k in parts[0]}
-
-
-def summarize(data):
-    N=data['N'];n=len(N);mask=np.arange(30)[None,:]<N[:,None]
-    visits=np.eye(3)[data['arms']]*mask[...,None];seen=visits.sum(1)>0
-    best=data['worlds']==data['worlds'].max(-1,keepdims=True)
-    metrics=dict(reward=data['reward'],N=N,J=data['J'],sampled_reward=data['sampled_reward'],
-        deadline=(N==30).astype(float),coverage=(seen.sum(-1)==3).astype(float),
-        best_missed=(~(best&seen).any(-1)).astype(float),unique=seen.sum(-1),revisits=N-seen.sum(-1),
-        switches=((data['arms'][:,1:]!=data['arms'][:,:-1])*mask[:,1:]).sum(-1))
-    for rank in range(3):
-        metrics[f'true_rank{rank+1}_fraction']=(data['true_rank'][...,rank]*mask).sum(-1)/N
-        metrics[f'posterior_rank{rank+1}_fraction']=(data['posterior_rank'][...,rank]*mask).sum(-1)/N
-    return {k:dict(mean=float(v.mean()),trial_SE=float(v.std(ddof=1)/np.sqrt(n)),trials=n) for k,v in metrics.items()}
-
-
 def check(data,exact):
     result={}
     for metric in ('reward','N','J'):
         values=np.asarray(data[metric]);delta=float(values.mean()-exact[metric]);se=float(values.std(ddof=1)/np.sqrt(len(values)))
         result[metric]=dict(delta=delta,SE=se,original_limit=6*se+1e-5)
         if abs(delta)>6*se+1e-5:
-            # Audited shared-workflow issue: exact endpoint tails replace only
-            # the statistically invalid zero empirical-variance N rejection.
+            # At support endpoints, check the exact probability of a constant sample.
             result[metric].update(boundary_check(metric,values,exact['N'],exact['termination'],delta,se))
     return result

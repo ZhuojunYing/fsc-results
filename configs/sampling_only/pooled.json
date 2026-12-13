@@ -1,0 +1,13 @@
+{
+  "sigmas": [4.0, 6.0],
+  "capacities": [4, 8, 16, 32, 64],
+  "train_seeds_per_fold": 15,
+  "split_seed": 20261210,
+  "starts": 3,
+  "steps": 6666,
+  "learning_rate": 0.03,
+  "checkpoint_calls": [5000, 10000, 20000],
+  "checkpoint_trials": 5000,
+  "validation_trials": 10000,
+  "test_trials": 20000
+}

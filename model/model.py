@@ -44,8 +44,7 @@ def pack(c): return np.concatenate([a.ravel() for a in (c.pi, c.q, c.tau)])
 
 
 def key_array(c):
-    # The native state machine only uses pack(...).tobytes() for cache keys.
-    # Hashing avoids retaining a multi-MB K128 parameter vector per evaluation.
+    # Use a fixed-size digest of the controller parameters for objective-cache keys.
     h = hashlib.sha256()
     for a in (c.pi, c.q, c.tau): h.update(a.tobytes())
     if hasattr(c,'parameters'):

@@ -1,32 +1,24 @@
 """Fold-level and combined results for the locked zero-shot comparison."""
 
-import csv
 from collections import defaultdict
 
 import numpy as np
 
 from model import io
 
-
-METRICS = ("reward", "observations", "J")
-
-
-def write_csv(path, rows):
-    with path.open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+from sampling_only.policy import METHOD
+from sampling_only.transfer import METRICS
 
 
-def read_target(path, identity, lock_hash, test_seed, weight_hash, method):
+def read_target(path, identity, lock_hash, test_seed, weight_hash):
     if not path.is_file():
         return "missing", {}
     row = io.read(path)
     if (row["method"], row["lock_sha256"], row["test_seed"], row["weight_sha256"]) != (
-        method, lock_hash, test_seed, weight_hash
+        METHOD, lock_hash, test_seed, weight_hash
     ) or any(row[key] != value for key, value in identity.items()):
         raise ValueError(f"Evaluation does not match its registered identity: {path}")
-    io.verify({str(path.with_name("trials.npz")): row["trials_sha256"]})
+    io.verify_hash(path.with_name("trials.npz"), row["trials_sha256"])
     if set(row["checks"]) != {"reward", "observations", "utility"} or any(
         check["passed"] != (abs(check["mean"]) <= 5 * check["SE"] + 1e-4)
         for check in row["checks"].values()
@@ -50,10 +42,9 @@ def group_summary(rows):
 
 
 def summarize(doc, locked, lock_hash, results_dir, output_dir):
-    method = locked["method"]
     previous = output_dir / "summary.json"
-    if previous.exists() and io.read(previous)["method"] != method:
-        raise ValueError("Use separate output directories for the two actor architectures")
+    if previous.exists() and io.read(previous)["lock_sha256"] != lock_hash:
+        raise ValueError("The output directory belongs to a different actor lock")
     output_dir.mkdir(parents=True, exist_ok=True)
     actors = {row["index"]: row for row in doc["actors"]}
     sources = {row["index"]: row for row in doc["sources"]}
@@ -64,21 +55,21 @@ def summarize(doc, locked, lock_hash, results_dir, output_dir):
         identity = dict(actor=None, target=target, sigma=source["sigma"], seed=source["seed"],
                         donor_K="native", test_K=source["K"], fold=None)
         status, record = read_target(results_dir / "reference" / str(target) / "report.json",
-                                     identity, lock_hash, source["banks"]["test"], None, method)
+                                     identity, lock_hash, source["banks"]["test"], None)
         reference = dict(identity, fold=fold, status=status, **metrics(record))
         references[target] = reference
         rows.append(reference)
         for view in (str(fold), "combined"):
             matrices[(source["sigma"], view, "native", source["K"])].append(reference)
 
-    for pair in doc["pooled_transfers"]:
+    for pair in doc["transfers"]:
         actor, target = pair["actor"], pair["target"]
         source = sources[target]
         identity = {key: pair[key] for key in ("actor", "target", "sigma", "seed", "donor_K", "fold")}
         identity["test_K"] = pair["target_K"]
         weight_hash = locked["selected"][str(actor)]["weights_sha256"]
         status, record = read_target(results_dir / "transfer" / str(actor) / str(target) / "report.json",
-                                     identity, lock_hash, source["banks"]["test"], weight_hash, method)
+                                     identity, lock_hash, source["banks"]["test"], weight_hash)
         row = dict(identity, status=status, **metrics(record))
         rows.append(row)
         heldout[actor].append(row)
@@ -118,21 +109,21 @@ def summarize(doc, locked, lock_hash, results_dir, output_dir):
                                       selected_validation_utility=selection["chosen"]["validation_utility"],
                                       **{f"heldout_{key}": value for key, value in test.items()}))
 
-    write_csv(output_dir / "heldout_targets.csv", rows)
-    write_csv(output_dir / "training_targets.csv", training_targets)
-    write_csv(output_dir / "transfer_matrices.csv", [
+    io.write_csv(output_dir / "heldout_targets.csv", rows)
+    io.write_csv(output_dir / "training_targets.csv", training_targets)
+    io.write_csv(output_dir / "transfer_matrices.csv", [
         dict(sigma=sd, view=view, donor_K=donor, target_K=target, **group_summary(group))
         for (sd, view, donor, target), group in matrices.items()
     ])
-    write_csv(output_dir / "matched_K_paired_targets.csv", contrasts)
-    write_csv(output_dir / "matched_K_paired_means.csv", [
+    io.write_csv(output_dir / "matched_K_paired_targets.csv", contrasts)
+    io.write_csv(output_dir / "matched_K_paired_means.csv", [
         dict(sigma=sd, view=view, matched_K=k, competitor=competitor, **group_summary(group))
         for (sd, view, k, competitor), group in contrast_groups.items()
     ])
-    write_csv(output_dir / "train_vs_heldout.csv", train_vs_test)
-    result = dict(method=method, lock_sha256=lock_hash,
+    io.write_csv(output_dir / "train_vs_heldout.csv", train_vs_test)
+    result = dict(method=METHOD, lock_sha256=lock_hash,
                   all_complete=all(r["status"] == "certified" for r in rows),
-                  expected_transfers=len(doc["pooled_transfers"]), expected_references=len(references),
+                  expected_transfers=len(doc["transfers"]), expected_references=len(references),
                   missing=sum(r["status"] == "missing" for r in rows), failed=sum(r["status"] == "failed" for r in rows),
                   results=str(output_dir))
     io.write(output_dir / "summary.json", result)

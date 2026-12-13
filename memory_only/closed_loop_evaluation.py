@@ -17,14 +17,9 @@ def generate(data,receiver,frozen):
 
 def bank(n,receiver,frozen,world_seed,policy_seed,chunk=512):
     data=exogenous(n,receiver.sigma,world_seed,policy_seed)
-    # These exogenous teacher-uniform fields are not needed or passed to an
-    # online policy. There is no donor/teacher/source memory in this model.
+    # Chunk trials using shared world, observation, and receiver decision streams.
     parts=[]
     for first in range(0,n,chunk):
         small={k:v[first:first+chunk] if isinstance(v,np.ndarray) else v for k,v in data.items()}
         parts.append(generate(small,receiver,frozen))
     return {k:np.concatenate([p[k] for p in parts]) for k in parts[0]}
-
-
-summarize=continuous.summarize
-check=continuous.check

@@ -1,52 +1,13 @@
-"""Joint occupancy and fixed-policy backward DP; no hidden-world maximization."""
-import hashlib
+"""Joint occupancy and backward evaluation of a stationary policy."""
 import itertools
 import time
 import numpy as np
-from model.routers import factor,compose
+from model.routers import factor
 
 
 def population(t):
     worlds=np.asarray(list(itertools.product(t.rewards,repeat=3)),float)
     return worlds,np.full(len(worlds),1/len(worlds))
-
-
-def fingerprint(c):
-    return hashlib.sha256(b''.join(np.asarray(x).tobytes() for x in (c.pi,c.parameters,c.tau))).hexdigest()
-
-
-class RoutingCache:
-    """Only one router/configuration cached; action changes do not reintegrate."""
-    def __init__(self):self.key=None;self.G=None;self.integrations=0;self.hits=0;self.seconds=0.
-
-    def get(self,c):
-        key=(c.K,c.sigma,c.rule,c.kind,c.clip,hashlib.sha256(c.parameters.tobytes()).hexdigest())
-        if key!=self.key:
-            start=time.monotonic();self.G=c.integrate(c.parameters,c.rule);self.seconds+=time.monotonic()-start
-            self.key=key;self.integrations+=1
-        else:self.hits+=1
-        return self.G
-
-
-def policy(c,s=None,p=None,d=None,tau=None):
-    old_s,old_p,old_d=factor(c.pi)
-    s=old_s if s is None else s;p=old_p if p is None else p;d=old_d if d is None else d
-    pi=compose(s,p,d)
-    # Frozen groups retain their physical probabilities, including sub-ulp mass.
-    if np.array_equal(s,old_s):
-        pi[:,:3]=c.pi[:,:3].sum(-1,keepdims=True)*p
-        pi[:,3:]=c.pi[:,3:].sum(-1,keepdims=True)*d
-        if np.array_equal(p,old_p):pi[:,:3]=c.pi[:,:3]
-        if np.array_equal(d,old_d):pi[:,3:]=c.pi[:,3:]
-    return c.replace(pi=pi,tau=c.tau if tau is None else tau,q_override=c.q)
-
-
-def restrict_initial(c,floor):
-    if not 0<floor<.5:raise ValueError('Registered positive initial floor required')
-    s,p,d=factor(c.pi)
-    if s[0]>=floor:return c,0.
-    s[0]=floor;out=policy(c,s=s,p=p,d=d)
-    return out,float(np.abs(out.pi-c.pi).max())
 
 
 def normalize_joint(joint,threshold):

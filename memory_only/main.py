@@ -11,15 +11,15 @@ from model.config import require_cpu_float64
 
 def command(args):
     if args.action == "plan":
-        return matched.plan()
+        return matched.plan(io.read(io.input_path(args.config))["seeds"])
     root = Path(args.output_dir).resolve()
     if args.action == "register":
         return matched.register(args.config, args.base_dir, root, args.namespace)
     registration = io.read(io.input_path(root/"registration.json"))
     manifest = root/"experiment.json"
-    io.verify({str(manifest): registration["sha256"]})
-    q = io.read(manifest)
-    if any(q[key] != value for key, value in matched.plan().items()):
+    q = io.read(manifest, sha256=registration["sha256"])
+    seeds = list(dict.fromkeys(row["seed"] for row in q["sources"]))
+    if any(q[key] != value for key, value in matched.plan(seeds).items()):
         raise ValueError("The registered matched grid changed")
     if args.action == "collect":
         return matched.collect(root, q)
@@ -41,9 +41,10 @@ def command(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("plan")
+    plan = sub.add_parser("plan")
     register = sub.add_parser("register")
-    register.add_argument("--config", required=True)
+    for phase in (plan, register):
+        phase.add_argument("--config", default="configs/memory_only/matched.json")
     register.add_argument("--base-dir", required=True)
     register.add_argument("--namespace", type=int)
     prepare = sub.add_parser("prepare")

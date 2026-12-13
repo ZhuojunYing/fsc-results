@@ -1,4 +1,4 @@
-"""Original feature and receiver Adam updates and candidate checkpoints."""
+"""Adam updates and candidate checkpoint schedule."""
 import copy
 import math
 
@@ -22,10 +22,8 @@ def init(z):
                 diagnostic_seconds=0., diagnostic_calls=0, IO_seconds=0., wall_seconds=0., checkpoints=[], numerics=[], bank_generation=0)
 
 
-def adam(state, gradients, rate, sample_active=True):
-    """Frozen sampling coordinates AND moments/age are bitwise unchanged."""
+def adam(state, gradients, rate):
     for key, g in gradients.items():
-        if key=='p' and not sample_active:continue
         g=np.asarray(g)
         if not np.isfinite(g).all():raise ValueError('Nonfinite gradient')
         age=state['age'][key]+1

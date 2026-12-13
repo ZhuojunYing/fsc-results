@@ -3,7 +3,7 @@ import numpy as np
 from model.model import action_table
 
 def forward_reference(t, c, worlds, chunk=64):
-    """Independent NumPy probability flow; never samples an FSC decision."""
+    """Independent NumPy probability flow over FSC states and actions."""
     c.validate(t); obs = t.observations(worlds); pay = t.payoffs(worlds)
     all_reward, all_obs, all_stop = [], [], []
     for start in range(0, len(obs), chunk):
@@ -75,54 +75,6 @@ def forward(t, c, worlds, chunk=64, *, first=None, keep_occupancy=False):
     return result
 
 
-def simulate_reference(t, c, worlds, policy_seed, memory_seed, role='test'):
-    """One sampled independent rollout/world, matching the existing FSC tests."""
-    from model.reward_reporting import trial_reward_fields
-    c.validate(t); obs = t.observations(worlds); payoff = t.payoffs(worlds)
-    rng = np.random.default_rng(policy_seed); memory = np.random.default_rng(memory_seed); rows = []
-    for i in range(len(worlds)):
-        state = 0
-        for depth in range(t.T+1):
-            p = action_table(t, c, depth)[state]; action = int(rng.choice(len(p), p=p))
-            if action >= t.nodes:
-                terminal = p[t.nodes:]; terminal = terminal/terminal.sum()
-                choice = action-t.nodes
-                rows.append(dict(trial=i, selected_arm=choice,
-                    selected_reward_raw=float(payoff[i, choice]*t.reward_norm),
-                    **trial_reward_fields(float(terminal@payoff[i]), float(payoff[i, choice]), depth, t.opportunity, role)))
-                break
-            state = int(memory.choice(c.K, p=c.q[state, action, obs[i, action]]))
-        else: raise ValueError('FSC failed to terminate')
-    return rows
-
-
-def simulate(t,c,worlds,policy_seed,memory_seed,role='test'):
-    """Cache categorical CDFs while preserving the original RNG draw order."""
-    from model.reward_reporting import trial_reward_fields
-    c.validate(t);obs=t.observations(worlds);pay=t.payoffs(worlds)
-    tables=(action_table(t,c,0),c.pi,action_table(t,c,t.T))
-    def cdf(p):
-        result=np.cumsum(p,axis=-1)
-        return result/result[...,-1:]
-    actor=tuple(cdf(p) for p in tables);routing=cdf(c.q)
-    rng=np.random.default_rng(policy_seed);memory=np.random.default_rng(memory_seed);rows=[]
-    N=t.nodes;T=t.T
-    for i in range(len(worlds)):
-        state=0
-        for depth in range(T+1):
-            table=0 if depth==0 else 2 if depth==T else 1
-            action=int(np.searchsorted(actor[table][state],rng.random(),side='right'))
-            if action>=N:
-                terminal=tables[table][state,N:];terminal=terminal/terminal.sum();choice=action-N
-                rows.append(dict(trial=i,selected_arm=choice,
-                    selected_reward_raw=float(pay[i,choice]*t.reward_norm),
-                    **trial_reward_fields(float(terminal@pay[i]),float(pay[i,choice]),depth,t.opportunity,role)))
-                break
-            state=int(np.searchsorted(routing[state,action,obs[i,action]],memory.random(),side='right'))
-        else:raise ValueError('FSC failed to terminate')
-    return rows
-
-
 def quadratic_checkpoint_bank(seeds, trials, horizon):
     """Native checkpoint RNG: by physical node and timestep, float32 worlds and noise."""
     from model.reward_support import REWARDS
@@ -135,14 +87,12 @@ def quadratic_checkpoint_bank(seeds, trials, horizon):
 
 
 def visit_bank(task, trials, seed):
-    """Historical feature-policy bank: by physical arm and visit number."""
+    """Independent Gaussian histories indexed by physical arm and visit number."""
     streams = np.random.SeedSequence(seed).spawn(6)
     return dict(worlds=np.random.default_rng(streams[0]).choice(task.rewards, (trials, 3)),
                 noise=np.random.default_rng(streams[1]).normal(size=(trials, 3, task.T)),
                 action=np.random.default_rng(streams[2]).random((trials, task.T + 1)),
-                memory=np.random.default_rng(streams[3]).random((trials, task.T + 1)),
-                intervention=np.random.default_rng(streams[4]).random((trials, task.T + 1)),
-                override=np.random.default_rng(streams[5]).random((trials, task.T + 1)))
+                memory=np.random.default_rng(streams[3]).random((trials, task.T + 1)))
 
 
 def conditional_trials(task, controller, first, bank):

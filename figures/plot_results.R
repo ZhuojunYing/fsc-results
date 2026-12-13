@@ -6,7 +6,7 @@ if (length(args) != 3 || !args[1] %in% c("sampling", "memory")) {
 kind <- args[1]
 data <- read.csv(args[2], stringsAsFactors = FALSE)
 dir.create(args[3], recursive = TRUE, showWarnings = FALSE)
-capacities <- c(4, 8, 16, 32, 64)
+capacities <- sort(unique(data[[if (kind == "sampling") "target_K" else "K"]]))
 
 panel <- function(values, row_labels, x_label, y_label, title, limits) {
   palette <- colorRampPalette(c("#f7fbff", "#91bfda", "#174a7c"))(100)

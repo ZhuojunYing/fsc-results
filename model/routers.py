@@ -2,6 +2,7 @@
 import numpy as np
 from scipy.special import softmax
 
+from model import io
 from model.environment import REWARDS
 from model.model import Controller as BaseController
 
@@ -59,4 +60,18 @@ def factor(pi):
     return s,p,d
 
 
-def compose(s,p,d,xp=np):return xp.concatenate([s[:,None]*p,(1-s[:,None])*d],-1)
+def load_calibration(path, receipt_path, source_sha256):
+    """Read a certified frozen kernel and the arrays associated with its source."""
+    from model.frozen import TOLERANCES
+
+    receipt = io.read(receipt_path)
+    if "calibration_sha256" not in receipt:
+        raise ValueError("Expected a calibration receipt with its artifact digest")
+    certificate = receipt["certificate"]
+    if (receipt["status"], receipt["source_sha256"], certificate["tolerances"]) != (
+            "passed", source_sha256, list(TOLERANCES)):
+        raise ValueError("Calibration does not match the selected controller and integration tolerances")
+    data = io.arrays(path, sha256=receipt["calibration_sha256"])
+    if io.sha_array(data["G"]) != receipt["kernel_digest"]:
+        raise ValueError("Frozen kernel differs from its certificate")
+    return data, receipt
