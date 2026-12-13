@@ -13,4 +13,7 @@ dynamic = ["dependencies"]
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
-include = ["model", "model.*", "sampling_only", "memory_only"]
+include = ["model", "model.*", "sampling_only", "memory_only", "configs", "configs.*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json"]

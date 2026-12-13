@@ -33,12 +33,13 @@ def recovered(folder,binding):
     return payload['state']
 
 
-def run(folder,initial,sigma,family,frozen,target,identity,standard=STANDARD,session_seconds=18000,max_updates=None,engine=None):
+def run(folder, initial, sigma, family, frozen, target, identity, standard=STANDARD,
+        session_seconds=18000, max_updates=None, engine=None, learning_rate=.03):
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True);model.validate(initial,family,frozen.K)
     points=sorted(set(POINTS)|{standard//2+1,standard,2*standard,4*standard}|CERT_POINTS)
     certificates=set(CERT_POINTS)|{0,standard//2+1,standard,2*standard,4*standard}
     binding=dict(identity=identity,initial={k:model.digest(v) for k,v in initial.items()},sigma=sigma,family=family,
-        sampling=frozen.hashes(),standard=standard,optimizer=dict(rate=.03,beta1=.9,beta2=.999,eps=1e-8),
+        sampling=frozen.hashes(),standard=standard,optimizer=dict(rate=learning_rate,beta1=.9,beta2=.999,eps=1e-8),
         integration=numerics.VERSION,points=points,certificate_points=sorted(certificates))
     if (folder/'resume.json').exists():s=restore(folder,binding)
     else:
@@ -109,7 +110,7 @@ def run(folder,initial,sigma,family,frozen,target,identity,standard=STANDARD,ses
             s['attempted_calls']+=1;s['attempted_gradients']+=1;value,g=engine.vg(s['z'])
             s['attempted_calls']+=1;truth=engine.metrics(s['z'])
             if abs(float(value)+truth['J'])>1e-9:raise numerics.NumericalFailure('Receiving AD/independent forward mismatch')
-            before={k:v.copy() for k,v in s['z'].items()};adam(s,g,.03)
+            before={k:v.copy() for k,v in s['z'].items()};adam(s,g,learning_rate)
             s['attempted_calls']+=1;candidate=engine.metrics(s['z'])
             if not np.isfinite(candidate['J']):raise numerics.NumericalFailure('Nonfinite receiving candidate')
             s['step']+=1;s['calls']+=3;s['gradients']+=1

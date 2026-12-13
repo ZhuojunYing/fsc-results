@@ -9,6 +9,7 @@ from scipy.special import ndtr,softmax,expit
 from model import receiver_initial as old_memory
 from model.environment import REWARD_VALUES as REWARDS
 from model.integration import normal_pdf
+from model.model import Controller as BaseController
 
 @lru_cache(maxsize=2)
 def geometry(sigma):
@@ -69,3 +70,39 @@ def load(path):
         if str(f['schema'])!='capacity_lookup16_v1':raise ValueError('Wrong lookup component schema')
         sigma=float(f['sigma']);np.testing.assert_array_equal(f['cuts'],geometry(sigma)[0]);z={k:f[k] for k in ('router','p','stop','d','tau') if k in f.files}
     return z,sigma
+
+
+def initial_full(task, K, seed):
+    """Project a fresh quadratic draw and initialize the factorized acquisition policy."""
+    from model import reward_router
+    from model.initialization import factor
+
+    actual_seed = seed + (1000000 if task.sigma == 6. else 0)
+    raw = reward_router.initial(task, K, actual_seed)
+    _, _, choice = factor(raw.pi)
+    ordinary = np.c_[np.full((K, 3), .95 / 3), .05 * choice]
+    ordinary /= ordinary.sum(-1, keepdims=True)
+    stop, sampling, choice = factor(ordinary)
+    deadline = raw.tau / raw.tau.sum(-1, keepdims=True)
+    return dict(router=projection(raw.parameters, task.sigma), p=np.log(sampling),
+                stop=np.log(stop) - np.log(ordinary[:, :3].sum(-1)),
+                d=np.log(choice), tau=np.log(deadline))
+
+
+class Controller(BaseController):
+    def __init__(self, weights, sigma):
+        v = tables(weights)
+        if v["p"] is None:
+            raise ValueError("A full lookup checkpoint requires an arm-selection policy")
+        q = np.einsum("rb,mibj->mirj", geometry(sigma)[1], v["q"])
+        super().__init__(np.c_[v["cont"][:, None] * v["p"], v["s"][:, None] * v["d"]], q, v["tau"])
+        self.sigma = sigma
+        self.parameters = weights["router"]
+
+    def validate(self, task):
+        super().validate(task)
+        if self.sigma != task.sigma or task.clip_observations:
+            raise ValueError("Lookup checkpoint and task use different observation distributions")
+
+    def query_selected(self, states, arms, observations):
+        return softmax(self.parameters[states, arms, bins(observations, self.sigma)], axis=-1)

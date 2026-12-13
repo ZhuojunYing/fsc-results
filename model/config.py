@@ -1,9 +1,15 @@
 """Validated configuration for the exported noisy Bandit3 fits."""
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from model.environment import Task
 from model.io import input_path, read
+
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+MODEL_CONFIGS = {"quadratic": "dense_quadratic.json", "lookup": "lookup.json"}
+OPTIMIZERS = {"quadratic": "tabu-adam", "lookup": "adam"}
+BASE_DIRS = {"quadratic": "runs/base", "lookup": "runs/base_lookup"}
 
 
 @dataclass(frozen=True)
@@ -19,8 +25,11 @@ class ModelConfig:
     clip_observations: bool = False
 
     def __post_init__(self):
-        if (self.router, self.policy, self.integration) != ("quadratic", "joint", "gh128"):
-            raise ValueError("The full FSC uses a dense quadratic router, joint policy and GH128")
+        integrations = {"quadratic": "gh128", "lookup": "analytic_bins16"}
+        if self.router not in integrations or self.policy != "joint" or self.integration != integrations[self.router]:
+            raise ValueError("Use a joint FSC with quadratic GH128 or analytic 16-bin lookup routing")
+        if self.router == "lookup" and (self.sigma not in (4., 6.) or self.clip_observations):
+            raise ValueError("The lookup router supports Gaussian SD 4 or 6 with unbounded tails")
         if type(self.K) is not int or self.K < 2 or type(self.seed) is not int or not 0 <= self.seed < 2**31 - 100:
             raise ValueError("Use integer K >= 2 and a valid independent seed")
         self.task()

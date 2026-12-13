@@ -88,6 +88,11 @@ def run_pool(doc, config, registry, actor, output, resume):
     pool = training.Pool(task(actor["sigma"]), items)
     identity = dict(method=policy.METHOD, registry_sha256=io.sha(registry), files=paths, actor=actor)
     folder = io.open_run(output, identity, resume)
+    io.write(folder / "resolved.json", dict(
+        sampling=doc["config"], actor=actor, architecture=policy.SHAPES, method=policy.METHOD,
+        task=dict(sigma=actor["sigma"], horizon=pool.t.T, cost=pool.t.opportunity),
+        optimizer="adam", namespace=doc["namespace"], inputs=identity["files"],
+    ))
     candidates, budgets = [], []
     for row in doc["starts"]:
         if row["actor"] != actor["index"]:

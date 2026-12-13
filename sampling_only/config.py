@@ -5,7 +5,9 @@ from dataclasses import dataclass
 
 from model import adam, io, study
 
-DEFAULT_CONFIG = "configs/sampling_only/pooled.json"
+from model.config import CONFIGS
+
+DEFAULT_CONFIG = CONFIGS / "sampling_only" / "pooled.json"
 
 
 @dataclass(frozen=True)

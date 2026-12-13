@@ -1,4 +1,5 @@
 """Atomic JSON and file hashes shared by the FSC trainers."""
+import csv
 import hashlib
 import json
 import os
@@ -38,6 +39,13 @@ def verify_hash(path, digest):
 def verify(files):
     for path, digest in files.items():
         verify_hash(path, digest)
+
+
+def write_csv(path, rows):
+    with Path(path).open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def save_state(folder, state, identity):
