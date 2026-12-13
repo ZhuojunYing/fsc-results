@@ -1,12 +1,10 @@
 """One categorical receiving memory and immutable time-indexed arm tables."""
 from dataclasses import dataclass,replace
-import json
 from pathlib import Path
 import numpy as np
 from scipy.special import softmax
 from model import physical as ref
-from model import refined_quadratic as bases
-from model.lookup import geometry,projection
+from model.lookup import geometry
 
 VERSION='closed_loop_frozen_arm_receiver_v1'
 KEYS=('router','stop','d','tau')
@@ -41,22 +39,11 @@ class Sampling:
 def validate(z,family,K=None):
     if set(z)!=set(KEYS):raise ValueError('Train only router, stop, ordinary choice and deadline choice')
     K=len(z['stop']) if K is None else K
-    shapes=dict(router=(K,3,3 if family=='Q' else 16,K),stop=(K,),d=(K,3),tau=(K,3))
-    if family not in ('Q','L') or any(np.shape(z[k])!=v for k,v in shapes.items()):
+    shapes=dict(router=(K,3,16,K),stop=(K,),d=(K,3),tau=(K,3))
+    if family != 'L' or any(np.shape(z[k])!=v for k,v in shapes.items()):
         raise ValueError('Receiving parameter shapes differ')
     if any(np.asarray(z[k]).dtype!=np.float64 or not np.isfinite(z[k]).all() for k in KEYS):
         raise ValueError('Finite float64 receiving parameters required')
-
-
-def initial_pair(sigma,K,seed):
-    # Fresh verified P0 draw; both families share the same receiving readouts,
-    # but neither inherits trained reference-router or donor readout weights.
-    original=bases.initial(K,sigma,seed)
-    Q={k:original[k].copy() for k in KEYS}
-    L={k:v.copy() for k,v in Q.items()};L['router']=projection(Q['router'],sigma)
-    validate(Q,'Q');validate(L,'L')
-    for k in ('stop','d','tau'):np.testing.assert_array_equal(Q[k],L[k])
-    return Q,L
 
 
 @dataclass(frozen=True)
@@ -96,16 +83,13 @@ class Receiver:
     @property
     def q(self):return self.G
     @property
-    def degree(self):return 2 if self.family=='Q' else 0
+    def degree(self):return 0
     @property
-    def kind(self):return 'quadratic' if self.family=='Q' else 'lookup_logits16'
+    def kind(self):return 'lookup_logits16'
     @property
     def grid(self):return geometry(self.sigma)[0]
     rewards=tuple(REWARDS);clip=False
     def query_selected(self,states,arms,observations):
-        if self.family=='Q':
-            coeff=self.router[np.asarray(states),np.asarray(arms)]
-            return softmax(np.einsum('bf,bfj->bj',ref.basis(observations),coeff),-1)
         b=np.searchsorted(self.grid,observations,side='right')
         return softmax(self.router[np.asarray(states),np.asarray(arms),b],-1)
     def with_G(self,G):return replace(self,G=G)
@@ -114,8 +98,7 @@ class Receiver:
 def make(z,sigma,family,G=None,initial=0):
     K=len(z['stop'])
     if G is None:
-        if family=='L':G=np.einsum('rb,mibj->mirj',geometry(sigma)[1],softmax(z['router'],-1))
-        else:G=np.full((K,3,8,K),1/K)
+        G=np.einsum('rb,mibj->mirj',geometry(sigma)[1],softmax(z['router'],-1))
     return Receiver({k:np.asarray(v,np.float64).copy() for k,v in z.items()},float(sigma),family,np.asarray(G,np.float64),initial)
 
 
@@ -140,32 +123,15 @@ def load(path,family):
     validate(z,family);return z
 
 
-def table_diagnostics(frozen,occupancy=None):
-    from model.row_diagnostics import distinct
-    flat=frozen.A.reshape(-1,3);K=frozen.K
-    pair=.5*abs(frozen.A[:,:,None,:]-frozen.A[:,None,:,:]).sum(-1)
-    mask=np.triu(np.ones((K,K),bool),1);v=pair[:,mask]
-    entropy=-(frozen.A*np.log(np.maximum(frozen.A,1e-300))).sum(-1)
-    weights=np.ones_like(entropy) if occupancy is None else np.asarray(occupancy)
-    weights=weights/weights.sum()
-    return dict(rows=29*K,distinct_rows=distinct(flat),distinct_tolerance_Linf=1e-10,
-        mean_within_count_row_TV=float(v.mean()) if v.size else 0.,
-        fraction_near_identical_pairs=float((v<=1e-6).mean()) if v.size else 1.,
-        within_count_pairwise_TV=pair.tolist(),occupancy_weighted_entropy=float((weights*entropy).sum()),
-        a0=frozen.a0.tolist(),sampling_hashes=frozen.hashes(),donor_K_is_provenance_not_receiving_state_count=True)
-
-
 def jax_kernels(frozen,sigma,family,initial=0):
     import jax
     import jax.numpy as jnp
-    from model.refined_integration import training_integral
     if not jax.config.read('jax_enable_x64'):raise ValueError('Float64 required')
     if not 0<=initial<frozen.K:raise ValueError('Initial receiving label out of range')
     A=jax.lax.stop_gradient(jnp.asarray(frozen.A));a0=jax.lax.stop_gradient(jnp.asarray(frozen.a0))
     bins=jnp.asarray(geometry(sigma)[1]);pay=jnp.asarray(PAY)
     def integrate(z,nodes,weights):
-        if family=='L':return jnp.einsum('rb,mibj->mirj',bins,jax.nn.softmax(z['router'],-1))
-        return training_integral(z['router'],nodes,weights,jnp)
+        return jnp.einsum('rb,mibj->mirj',bins,jax.nn.softmax(z['router'],-1))
     def gather(G):return jnp.stack([G[:,i,OBS[:,i],:].transpose(1,0,2) for i in range(3)],1)
     def loss(z,nodes,weights):
         G=integrate(z,nodes,weights);kernel=gather(G)

@@ -1,0 +1,17 @@
+{
+  "settings": {
+    "training_worlds": 2048,
+    "training_world_seed": 187020001,
+    "refresh_training_worlds": true,
+    "chunk": 64,
+    "seconds": 10800.0
+  },
+  "milestones": [5000, 10000, 20000],
+  "checkpoint_trials": 5000,
+  "checkpoint_bank": {
+    "world": 188030001,
+    "noise": 188030002,
+    "policy": 188030003,
+    "memory": 188030004
+  }
+}

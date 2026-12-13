@@ -20,8 +20,8 @@ class RegressionTest(unittest.TestCase):
     def test_every_saved_array(self):
         largest = {}
         with np.load(ROOT / "tests/fixtures/synthetic_baseline.npz", allow_pickle=False) as baseline:
-            self.assertEqual(set(baseline.files), set(self.current))
-            for name in baseline.files:
+            self.assertEqual(set(self.current), set(baseline.files))
+            for name in self.current:
                 with self.subTest(array=name):
                     expected, result = baseline[name], self.current[name]
                     self.assertEqual(expected.dtype, result.dtype)
@@ -37,11 +37,6 @@ class RegressionTest(unittest.TestCase):
                     error = float(np.max(np.abs(result[finite] - expected[finite]), initial=0))
                     largest[kind] = max(largest.get(kind, 0), error)
         print(f"Compared {len(self.current)} baseline arrays. Max absolute differences: {largest}")
-
-    def test_resume_preserves_joint_trajectory(self):
-        for key, value in self.current.items():
-            if key.startswith("joint_"):
-                np.testing.assert_array_equal(value, self.current[key.replace("joint_", "resumed_", 1)])
 
     def test_task_and_independent_forward_agree(self):
         z = self.current

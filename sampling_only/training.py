@@ -4,6 +4,10 @@ from sampling_only import transfer as model
 
 
 def functions(old,t,K):
+    if K == 64:
+        from model.grouped import feature_functions
+
+        return feature_functions(old, t, K)
     import jax
     import jax.numpy as j
     if not jax.config.read('jax_enable_x64'):raise ValueError('Float64 required')

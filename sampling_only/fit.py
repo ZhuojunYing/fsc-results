@@ -37,14 +37,26 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
         raise ValueError("Provide the original checkpoint steps, including all three eligible milestones")
     if fold is None:
         c, data = items[0]
-        kernels = policy.rule_kernel(t, c, data["worlds"], data["arm"], data["stop"])
-        vg = kernels["vg"]
+        if c.K == 64:
+            from model.initialization import factor
+
+            kernels = training.functions(RUNTIME, t, c.K)
+            args = (c.q, data["arm"], data["stop"], factor(c.pi)[2], c.tau)
+            def vg(z):
+                return kernels["vg"](z, *args)
+
+            def initial_objective(z):
+                return -float(kernels["value"](z, *args))
+        else:
+            kernels = policy.rule_kernel(t, c, data["worlds"], data["arm"], data["stop"])
+            vg = kernels["vg"]
+
+            def initial_objective(z):
+                return -float(kernels["value"](z))
         def independent(z):
             candidate = policy.materialize(c, z, data["arm"], data["stop"])
             return float(evaluation.forward(t, candidate, data["worlds"])["utility"].mean())
         objective = independent
-        def initial_objective(z):
-            return -float(kernels["value"](z))
     else:
         pool = training.Pool(RUNTIME, t, items)
         vg = pool.vg

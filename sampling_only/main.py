@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from model import evaluation, io
+from model import adam, evaluation, io, study
 from model.config import require_cpu_float64
 from model.diagnostics import stats
 from model.environment import task
@@ -54,44 +54,51 @@ def summarized(reports):
     ]
 
 
-def selected_actor(args, cfg, entries, actors, registry_hash):
+def selected_actor(args, registry_hash):
     receipt = io.input_path(args.selected)
     record = io.read(receipt)
     if record.get("test_used") is not False:
         raise ValueError("Use a selection receipt made without the test bank")
-    if args.archive_donor is None:
-        if args.weights:
-            raise ValueError("--weights requires --archive-donor")
-        run = io.read(receipt.with_name("run.json"))
-        choice = record["chosen"]
-        weights = io.input_path(choice["checkpoint"], receipt.parent)
-        digest = choice["sha256"]
-        if run["registry_sha256"] != registry_hash:
-            raise ValueError("Fit and target must use the same registered source set")
-    elif cfg.variant == "stationary_pooled_z":
-        actor = actors[args.archive_donor]
-        if actor != record["actor"]:
-            raise ValueError("The historical pooled receipt does not match this registered actor")
-        digest = record["selected_weight_sha256"]
-        weights = io.input_path(args.weights or "selected.npz", receipt.parent)
-        run = dict(variant=cfg.variant, sigma=actor["sigma"], source_K=actor["capacity"],
-                   actor=actor, sources=actor["train"])
-    else:
-        row = entries[args.archive_donor]
-        choice = record["selected"]
-        digest = choice["sha256"]
-        weights = io.input_path(args.weights or choice["path"], receipt.parent)
-        run = dict(variant=cfg.variant, sigma=row["sigma"], source_K=row["K"],
-                   source_seed=row["seed"], sources=[row["index"]])
-        # Individual archived selection receipts may omit the source row. The
-        # original producing manifest binds that receipt to --archive-donor.
-        if any(record.get("identity", {}).get(key, row[key]) != row[key] for key in ("K", "sigma", "seed")):
-            raise ValueError("Historical selection receipt is for another source")
+    run = io.read(receipt.with_name("run.json"))
+    choice = record["chosen"]
+    weights = io.input_path(choice["checkpoint"], receipt.parent)
+    digest = choice["sha256"]
+    if run["registry_sha256"] != registry_hash:
+        raise ValueError("Fit and target must use the same source registration")
     io.verify({str(weights): digest})
     return receipt, run, weights, digest
 
 
+def register(base_dir, cache_dir, output, namespace):
+    """List planned fresh sources; stages verify each completed checkpoint on use."""
+    rows = design.sources()
+    roles = ("checkpoint_f0", "validation_f0", "checkpoint_f1", "validation_f1", "test",
+             "checkpoint", "validation")
+    used = set()
+    for row in rows:
+        index = row["index"]
+        values = [int(np.random.SeedSequence([namespace, index, role, 911641]).generate_state(1)[0])
+                  for role in range(len(roles))]
+        if len(set(values)) != len(roles) or used.intersection(values):
+            raise ValueError("Bank seed collision. Use another namespace before running any fits.")
+        used.update(values)
+        cache = cache_dir.resolve() / str(index)
+        row.update(base_dir=str(base_dir.resolve()), features=str(cache/"frozen.npz"),
+                   calibration_receipt=str(cache/"calibration.json"), banks=dict(zip(roles, values)))
+    if output.exists():
+        raise ValueError("Source registration already exists. Reuse it to preserve seed pairing.")
+    io.write(output, dict(checkpoints=adam.checkpoints(6666, (5000, 10000, 20000), 20000),
+                          sources=rows, namespace=namespace))
+    return dict(registry=str(output), sources=len(rows))
+
+
 def command(args):
+    if args.action == "register":
+        return register(Path(args.base_dir), Path(args.cache_dir), Path(args.output), args.namespace)
+    if args.action == "plan":
+        actors, starts, pairs = design.grid(design.sources(), design.split())
+        return dict(sources=design.sources(), split=design.split(), actors=actors,
+                    pooled_starts=starts, pooled_transfers=pairs)
     if args.action == "summarize":
         return summarized([io.read(io.input_path(path)) for path in args.reports])
 
@@ -99,7 +106,14 @@ def command(args):
     cfg = configurations.load_config(config_path)
     identity = dict(variant=cfg.variant, config_sha256=io.sha(config_path))
     if args.action == "calibrate":
-        source = io.input_path(args.source)
+        if args.registry:
+            _, entries = catalog(io.input_path(args.registry))
+            row = entries[args.index]
+            source, _ = study.selected_base(row["base_dir"], row)
+            output = Path(row["features"]).parent
+        else:
+            source = io.input_path(args.source)
+            output = args.output_dir
         controller = calibration.load_controller(source)
         if controller.sigma not in (4., 6.):
             raise ValueError("Stationary feature analysis is registered at SD4/SD6")
@@ -108,8 +122,8 @@ def command(args):
         kernel = io.input_path(args.kernel) if args.kernel else None
         certificate = io.input_path(args.certificate) if args.certificate else None
         identity.update(inputs={str(p): io.sha(p) for p in (source, kernel, certificate) if p})
-        folder = io.open_run(args.output_dir, identity)
-        calibration.calibrate(source, folder, kernel, certificate, pooled=cfg.variant == "stationary_pooled_z")
+        folder = io.open_run(output, identity, args.resume)
+        calibration.calibrate(source, folder, kernel, certificate, pooled=cfg.variant == "stationary_pooled_z", workers=args.workers)
         return dict(features=str(folder/"frozen.npz"), calibration_receipt=str(folder/"calibration.json"))
 
     registry = io.input_path(args.registry)
@@ -166,7 +180,7 @@ def command(args):
         return dict(output_dir=str(folder), chosen=choice)
 
     selected, donor_run, weights_path, weight_hash = selected_actor(
-        args, cfg, entries, actors, identity["registry_sha256"]
+        args, identity["registry_sha256"]
     )
     row = entries[args.target]
     if donor_run["variant"] != cfg.variant or donor_run["sigma"] != row["sigma"]:
@@ -211,8 +225,20 @@ def command(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("plan")
+    reg = sub.add_parser("register")
+    reg.add_argument("--base-dir", required=True)
+    reg.add_argument("--cache-dir", required=True)
+    reg.add_argument("--output", required=True)
+    reg.add_argument("--namespace", type=int, default=20261213)
     cal = sub.add_parser("calibrate")
-    cal.add_argument("--source", required=True)
+    cal_source = cal.add_mutually_exclusive_group(required=True)
+    cal_source.add_argument("--source")
+    cal_source.add_argument("--registry")
+    cal.add_argument("--index", type=int)
+    cal.add_argument("--output-dir")
+    cal.add_argument("--resume", action="store_true")
+    cal.add_argument("--workers", type=int, default=1)
     cal.add_argument("--kernel")
     cal.add_argument("--certificate")
     single = sub.add_parser("fit")
@@ -222,18 +248,20 @@ def main(argv=None):
     evaluate = sub.add_parser("transfer")
     evaluate.add_argument("--selected", required=True, help="The selected fit's selection.json")
     evaluate.add_argument("--target", type=int, required=True)
-    evaluate.add_argument("--archive-donor", type=int, help="Source index or pooled actor of an archived selection")
-    evaluate.add_argument("--weights", help="Relocated archived selected NPZ, verified against the receipt")
     for phase in (single, pool, evaluate):
         phase.add_argument("--registry", required=True)
     for phase in (single, pool):
         phase.add_argument("--resume", action="store_true", help="Trust and resume this locally created run")
-    for phase in (cal, single, pool, evaluate):
+    cal.add_argument("--config", required=True)
+    for phase in (single, pool, evaluate):
         phase.add_argument("--config", required=True)
         phase.add_argument("--output-dir", required=True)
     sub.add_parser("summarize").add_argument("reports", nargs="+")
+    args = parser.parse_args(argv)
+    if args.action == "calibrate" and (args.index is None if args.registry else not args.output_dir):
+        parser.error("Provide --registry with --index, or --source with --output-dir")
     try:
-        result = command(parser.parse_args(argv))
+        result = command(args)
     except (ValueError, OSError, KeyError, TypeError, IndexError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

@@ -5,9 +5,16 @@ import time
 import numpy as np
 from model import lookup as model
 from model.io import read, write, save_state, restore, sha_array
-from model.training import fresh
+from model.adam import init
 from model.schedules import MILESTONES
 from memory_only import replay as replay_data
+
+def fresh(z):
+    state = init(z)
+    state.update(best=None, best_J=None, best_step=None, history=[], milestones={}, setup=False,
+                 epoch=0, order=None, cursor=0, epoch_loss=0., batches=0, rng=None, attempts=0)
+    return state
+
 
 def replay(folder,initial,sigma,data,checkpoint,target_epochs,settings,identity,session_seconds=18000,max_updates=None):
     import jax

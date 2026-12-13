@@ -1,27 +1,19 @@
 """Certify frozen Gaussian transitions and materialize stationary belief features."""
 
-import hashlib
-
 import numpy as np
 from scipy.integrate import quad_vec
 
-from model.initialization import factor
-
-from model import integration, io, occupancy, physical
+from model import frozen, integration, io, occupancy, quadratic, study
 from model.environment import task
 from model.routers import Controller
 from sampling_only import features
 
 
 def load_controller(path):
-    source = physical.load(path)
-    if source.metadata.get("original", {}).get("clip"):
-        raise ValueError("Use the original unclipped reference controller")
-    raw = io.arrays(path)
-    pi = raw.get("pi")
-    if pi is None:
-        pi = np.c_[source.cont[:, None] * source.p, source.s[:, None] * source.d]
-    return Controller(pi, source.router, source.tau, "quadratic", source.sigma, q_override=source.G)
+    c = quadratic.QuadraticController.load(path)
+    if c.clip_observations:
+        raise ValueError("Use an unclipped reference controller")
+    return Controller(c.pi, c.parameters, c.tau, "quadratic", c.sigma, q_override=c.q)
 
 
 def adaptive_kernel(controller, pooled=False):
@@ -76,10 +68,18 @@ def pooled_features(*args):
     return arm, stop, dict(report, numerical_refinement=audit)
 
 
-def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, pooled=False):
+def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, pooled=False, workers=1):
     controller = load_controller(source_path)
     if kernel_path is None:
-        G, certificate = adaptive_kernel(controller, pooled)
+        if controller.K < 64:
+            G, certificate = adaptive_kernel(controller, pooled)
+        else:
+            t = task(controller.sigma)
+            def score(values):
+                report = occupancy.evaluate(t, controller.replace(q_override=values))
+                return {key: report[key] for key in ("reward", "observations", "J")}
+            G, certificate = frozen.integrate(controller.parameters, controller.sigma,
+                                              folder/"integration", score, workers)
     else:
         certificate = io.read(certificate_path)
         if (certificate.get("status"), certificate.get("source_sha256"), certificate.get("kernel_sha256"),
@@ -111,46 +111,18 @@ def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, p
 
 
 def registered_asset(item, base):
-    source_path = io.input_path(item["source"], base)
+    if "base_dir" in item:
+        source_path, _ = study.selected_base(item["base_dir"], item)
+    else:
+        source_path = io.input_path(item["source"], base)
     cache = io.input_path(item["features"], base)
     receipt = io.input_path(item["calibration_receipt"], base)
     checks = io.read(receipt)
     data = io.arrays(cache)
     c = load_controller(source_path)
-    if "router_receipt" in item:
-        router_receipt = io.input_path(item["router_receipt"], base)
-        router = io.read(router_receipt)
-        if (router["identity"]["index"] != item["index"] or checks["source"] != item["index"]
-                or not checks["stationary"] or router["GH128_actor_kernel"] is not False
-                or router["G_array_sha256"] != hashlib.sha256(data["G"].tobytes()).hexdigest()):
-            raise ValueError("Original pooled router and feature receipts disagree")
-        q = io.arrays(source_path)
-        physical_hash = hashlib.sha256(b"".join(q[key].tobytes() for key in ("pi", "parameters", "tau"))).hexdigest()
-        if physical_hash != router["source_physical_sha256"]:
-            raise ValueError("The archived pooled router belongs to a different physical checkpoint")
-        for name, digest in checks["hashes"].items():
-            if hashlib.sha256(data[name].tobytes()).hexdigest() != digest:
-                raise ValueError(f"Original pooled feature array changed: {name}")
-        checks = dict(status="passed", source_sha256=io.sha(source_path),
-                      feature_sha256=io.sha(cache), kernel_digest=io.sha_array(data["G"]))
-        files = (source_path, cache, receipt, router_receipt)
-    else:
-        files = (source_path, cache, receipt)
-    if checks.get("status") != "passed":
-        raise ValueError("Frozen data require a passing calibration receipt")
-    if "frozen_hashes" in checks:
-        archived = dict(router=c.parameters, d=factor(c.pi)[2], tau=c.tau, G=data["G"],
-                        B=data["B"], arm_features=data["arm"], stop_features=data["stop"])
-        frozen = checks["frozen_hashes"]
-        if any(hashlib.sha256(v.tobytes()).hexdigest() != frozen[key] for key, v in archived.items()):
-            raise ValueError("Historical calibration array hashes differ")
-        for key, eps in (("integration", 1e-10), ("tighter_integration", 1e-11)):
-            if checks[key]["eps"] != eps or not 0 <= checks[key]["max_estimated_error"] <= 1e-8:
-                raise ValueError("Historical calibration tolerance or error bound differs")
-        if any(checks["identity"].get(key, item[key]) != item[key] for key in ("K", "sigma", "seed")):
-            raise ValueError("Historical calibration seed identity differs")
-    elif (io.sha(source_path), io.sha(cache), io.sha_array(data["G"])) != (
-            checks["source_sha256"], checks["feature_sha256"], checks["kernel_digest"]):
+    if (checks.get("status"), checks.get("source_sha256"), checks.get("feature_sha256"),
+            checks.get("kernel_digest")) != ("passed", io.sha(source_path), io.sha(cache),
+                                              io.sha_array(data["G"])):
         raise ValueError("Reference checkpoint or features disagree with the calibration receipt")
     if (c.K, c.sigma) != (item["K"], item["sigma"]) or c.q.shape != data["G"].shape:
         raise ValueError("Wrong registered capacity, SD or kernel shape")
@@ -158,7 +130,8 @@ def registered_asset(item, base):
     worlds, _ = occupancy.population(task(c.sigma))
     np.testing.assert_array_equal(data["worlds"], worlds)
     if data["arm"].shape != (c.K, 3, 5) or data["stop"].shape != (c.K, 6):
-        raise ValueError("Wrong historical feature dimensions")
+        raise ValueError("Wrong feature dimensions")
     if not np.isfinite(data["arm"]).all() or not np.isfinite(data["stop"]).all():
-        raise ValueError("Nonfinite historical feature values")
+        raise ValueError("Nonfinite feature values")
+    files = (source_path, cache, receipt)
     return c.replace(q_override=data["G"]), data, {str(p): io.sha(p) for p in files}

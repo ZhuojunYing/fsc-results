@@ -1,49 +1,28 @@
-# Reproducibility and file formats
+# Reproducibility details
 
-## Model interfaces and training recipes
+## Base model
 
-`model.environment.task(sigma)` constructs Bandit3 at capacity-independent SD, T30 and cost .01. `model.environment.worlds()` enumerates the 512 independent, uniform three-arm worlds. Rewards use support `(-4, -3, -2, -1, 1, 2, 3, 4)` and normalizer 2.34375. Integrated kernels use axes `(previous_memory, physical_arm, hidden_reward_index, next_memory)`. The underlying raw router is a different object. It evaluates observed signals with `query_selected`.
+The full controller uses the joint six-way ordinary policy, independent deadline readout and dense continuous quadratic transition logits on the raw observation. The hidden reward support is `(-4, -3, -2, -1, 1, 2, 3, 4)` on each arm, with all 512 worlds equally likely and reward normalizer 2.34375. Gaussian noise is unclipped for the registered SD4/SD6 configurations. The controller has one categorical label and receives no clock during ordinary decisions.
 
-Use `model.quadratic.initial` or `model.lookup.initial` for the original independent draws. Use `model.quadratic.functions` or `model.lookup.population_kernels` for the corresponding differentiated objective. `model.evaluation.forward` and `forward_reference` are independent NumPy flows. `model.quadratic.simulate` uses the historical per-step bank. Feature-policy and timed closed-loop evaluation keep per-arm/visit banks. Replay takes previously recorded signals.
+The portable recipe uses the historical GH128 mixed-call tabu search plus protected/released Adam. It uses 2,048 training worlds, refreshed on completed trials, and retains cumulative milestones 5,000, 10,000 and 20,000. It selects by expected checkpoint-bank utility from 5,000 independently simulated continuous-observation trials. The recipe starts each slot fresh, including slots that originally continued an earlier study. Named Python files retain the original numerical helpers for the optimizer. Recreating archived controller scores requires their producing checkpoints and bank seeds.
 
-Extract each recipe from the producing experiment. Missing recipes cause the training CLI to fail before creating a run.
+## Stationary sampling transfer
 
-| Recipe | Required fields |
-| --- | --- |
-| Historical quadratic | `settings` holds the producing native search settings, including `training_worlds`, `training_world_seed`, `refresh_training_worlds`, `chunk` and `seconds`. `milestones` contains the increasing cumulative mixed objective-call ceilings. `checkpoint_trials` is the registered count and `checkpoint_bank` holds the four original integer seeds named `world`, `noise`, `policy`, `memory`. |
-| Lookup Stage A | `multiplier` is the registered 1, 2 or 4. `checkpoint_steps` holds the original direct-Adam update checkpoints, including completed allowance boundaries and eligible candidates. `model.schedules` also retains the original 0.002 budget-calibration decision for registered gains. |
+The stationary decoder aggregates reference occupancy at ordinary decision depths 1–29. Unvisited labels use the uniform joint prior. Five arm features and six stop features are shared across arms and labels. Frozen Gaussian transition integration and hypothetical VOI integration are separate calculations with their own checks.
 
-The portable quadratic driver starts from the registered independent initialization. An older cohort that continued an already trained model or inherited a pilot's native optimizer state requires its producing workflow to perform that continuation. The CLI selects among the supplied call milestones using the checkpoint bank. Preserve all solver overrides and the producing runtime when reproducing a particular archived schedule.
+Individual weights are chosen on the 5,000-trial checkpoint bank and audited on 10,000 validation trials. Pooled weights use complementary 15/15 seed folds for each capacity and noise level. Each fold includes a separate pooled-across-capacities actor with 75 training controllers. The 24 actors each use three starts. Three selection-eligible checkpoints are at updates 1666, 3332 and 6666. Each held-out test uses 20,000 trials. Zero-shot transfer holds both weight vectors fixed and keeps the target's memory and readouts. Summaries label same-controller, held-out same-K, and cross-K pairs.
 
-## Sampling-only asset list
+## Matched replay and closed-loop acquisition
 
-The JSON passed to `--registry` contains `checkpoints`, the original list of integer Adam step checkpoints, and `sources`, a list with one row per frozen controller. Each row has the following fields. Relative paths resolve beside that JSON.
+The memory study uses seeds 1–5. Both methods use the same independent 16-bin lookup receiving initializer for each SD/K/seed, with no donor weight copying. Each receiver has its own memory, stop and terminal choice parameters.
 
-| Field | Content |
-| --- | --- |
-| `index`, `sigma`, `K`, `seed` | Original controller identity and registered index. Pooled IDs are those from `sampling_only.design.sources()`. |
-| `source`, `features`, `calibration_receipt` | Paths to the source checkpoint, `frozen.npz`, and its certificate. Use `calibration.json` for new calibration or the original warmup report with `frozen_hashes`. For original pooled caches, also include `router_receipt`. |
-| `banks` | Individual runs use integer seeds `checkpoint`, `validation`, `test`. Pooled runs use `checkpoint_f0`, `validation_f0`, `checkpoint_f1`, `validation_f1`, `test`. |
+| Replay allowance | K4 | K8 | K16 | K32 | K64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SD4 | 4× | 4× | 4× | 1× | 1× |
+| SD6 | 1× | 4× | 1× | 1× | 1× |
 
-The eligible steps are 1666, 3332 and 6666. A new kernel receipt must identify both the source checkpoint and `G` NPZ by SHA-256 and include its passed status and both tolerances. Extract existing verified files together with the receipts that bind them. Actual role seeds and checkpoints depend on the archived registration.
+A 1× replay fit uses 200 epochs and batch size 256 (25,600 minibatch updates), gradient clipping and Adam. Replay histories are independent across the 32,768 training, 5,000 checkpoint, 10,000 validation and 20,000 test episodes. The replay objective marginalizes the receiving label, stopping and terminal action on each recorded prefix. The primary test tables report independent sampled execution with exact replay expectation as a check.
 
-The feature cache keeps the original arrays `G`, `B`, `defined`, `arm`, `stop`, `worlds`, and `original_ordinary_mass`. Ordinary occupancy sums stages 1–29. Unvisited labels use the uniform joint prior. `G` depends on the router coefficients and Gaussian observation model. VOI integrates a hypothetical observation conditional on the decoded belief. It has its own tolerances and composite cross-check. The pooled preset retains the original finer-grid fallback for the documented adaptive VOI convergence failure.
+The closed-loop fit makes 6,666 Adam updates against the dynamic program for the frozen time-indexed sampling table. The donor's first-arm distribution is used at depth zero. When donor and receiving reference are the identical full FSC, the donor's subsequent arm table is used directly in the receiving label space. Otherwise, the receiving reference's ordinary alive-world belief goes through the donor's conditional memory distribution under forced continuation. The frozen table is derived before receiver training. At evaluation, the trained receiver's current label indexes this table, its fresh observation drives the lookup router, and its own stop and terminal choices determine when and what to report.
 
-A fitted stationary actor stores `p[5]` and `s[6]` in its selected NPZ. Use `transfer --selected` with the portable `selection.json` or the original selection receipt and `--archive-donor`. For an archived individual receipt, the original manifest identifies the donor index. Pooled archived receipts bind the actor and fold directly. If an archived path has moved, `--weights` supplies the relocated NPZ, which is checked against the original selected digest.
-
-Transfer reports store exact population means, independent simulation scores and checks. Summary views include own-controller pairs, held-out same-K pairs, cross-K pairs and the original matched-seed or held-out groupings when applicable. Counts describe the supplied certified reports. Preserve the original pair list and scope when regenerating a historical matrix.
-
-## Receiver artifacts
-
-Replay bank files contain the 30 recorded arms and signals for every episode, payoff arrays and original source diagnostics. Keep their JSON receipts beside their NPZs. Portable and original `capacity_source_streams_v1` receipts can be verified. The generation roles use 32,768 training, 5,000 checkpoint, 10,000 validation and 20,000 test histories. The fresh receiver optimizes its own router and ordinary/deadline readouts. The test command retains the original six-SE plus 0.0001 finite-bank replay check alongside exact finite-bank expectations.
-
-Closed-loop input is the archived table `A[29,K_r,3]` and mandatory-first distribution `a0[3]`. `memory_only.arm_tables` retains the table builder from the corresponding source and receiving-label belief arrays. The corresponding receiver fit has its own registration, integration path, eligibility and resumable optimizer state. The selected weights should always be scored with the same frozen table.
-
-| Files | Portable support |
-| --- | --- |
-| `quadratic_gaussian_bandit3_v1`, `capacity_lookup16_v1` | Original array schemas and values. The quadratic reader checks the saved GH kernel at absolute tolerance 1e-13. The lookup reader verifies bin cuts exactly. |
-| `noisy_k4_followup_v1`, `quadratic_time_source_v1` | Frozen physical reference checkpoint and timed physical source via `model.routers.Controller.load` and `model.physical.load`, respectively. |
-| Feature weights/caches, receiver checkpoint and frozen table NPZs | Original array layouts. Lower-level readers remain available for inspecting archived standalone arrays. Portable receiver evaluation expects a checkpoint produced by its matching run. |
-| Optimizer pickle | Only use `--resume` with trusted local state. Its pointer hash and run identity are verified. The minimal legacy modules resolve old class names for trusted readers. Old cluster manifests, absolute paths and continuation protocols need their producing workflow. |
-
-Numerical fixtures in this checkout use synthetic arrays. Historical audit requires the original source files, seed registrations and test banks.
+Fresh banks use a documented deterministic namespace. You can pass an explicit `--namespace` when registering either analysis to use other independent streams. Internal artifacts are NPZ or JSON. Trusted fit resumes also contain an authenticated Python optimizer checkpoint. The branch excludes legacy pickle import aliases, old studies and archived trained checkpoints.

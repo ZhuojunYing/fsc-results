@@ -12,7 +12,7 @@ from model.native import Controller, initial as lookup_initial
 ANCHORS = {4: (-4., -1., 1., 4.), 6: (-4., -2., -1., 1., 2., 4.),
            8: (-4., -3., -2., -1., 1., 2., 3., 4.)}
 KINDS = ('lookup', 'interpolated4', 'interpolated6', 'interpolated8',
-         'linear', 'quadratic', 'neural_numeric')
+         'linear', 'quadratic')
 PROJECTION_FLOOR = 1e-5  # same finite-logit convention as the native optimizer
 
 
@@ -60,7 +60,7 @@ class RewardController(Controller):
     rewards: tuple
 
     def __init__(self, pi, parameters, tau, kind, rewards):
-        if kind not in KINDS or kind in ('lookup','neural_numeric'):
+        if kind not in KINDS or kind=='lookup':
             raise ValueError('Known structured router required')
         p = np.asarray(parameters, np.float64).copy()
         K = len(pi); N = pi.shape[1]-tau.shape[1]
@@ -103,9 +103,6 @@ class RewardController(Controller):
 def initial(t,K,seed,kind,width=64):
     base=lookup_initial(t,K,seed)
     if kind=='lookup': return base
-    if kind=='neural_numeric':
-        from model.neural_router import initial as neural_initial
-        return neural_initial(t,K,seed,width)
     if kind.startswith('interpolated'):
         indices=[list(t.rewards).index(a) for a in ANCHORS[int(kind[12:])]]
         p=base.q[:,:,indices,:]
@@ -136,7 +133,7 @@ def query(c,rewards):
 
 
 def physical(c):
-    return (c.pi,c.parameters,c.tau) if isinstance(c,RewardController) else (c.pi,c.router,c.tau) if hasattr(c,'router') else (c.pi,c.q,c.tau)
+    return (c.pi,c.parameters,c.tau) if isinstance(c,RewardController) else (c.pi,c.q,c.tau)
 
 
 def masks_for(c):
@@ -149,7 +146,6 @@ def coordinates(c, floor=1e-5):
         p=np.where(a==0,floor,a);return np.log(p/p.sum(-1,keepdims=True))
     if isinstance(c,RewardController):
         z=(log(c.pi), log(c.parameters) if c.kind.startswith('interpolated') else c.parameters.copy(),log(c.tau))
-    elif hasattr(c,'router'): z=(log(c.pi),tuple(a.copy() for a in c.router),log(c.tau))
     else:z=tuple(log(a) for a in physical(c))
     return z,physical(c),masks_for(c)
 
@@ -159,23 +155,15 @@ def decode_arrays(z,reference,masks,kind,rewards,*,xp=np):
         e=xp.exp(a-xp.max(a,axis=-1,keepdims=True));return e/e.sum(-1,keepdims=True)
     pi=xp.where(masks[0],reference[0],softmax(z[0]))
     tau=xp.where(masks[2],reference[2],softmax(z[2]))
-    if kind=='neural_numeric':
-        from model.neural_router import routing_probabilities
-        p=tuple(xp.where(m,r,a) for a,r,m in zip(z[1],reference[1],masks[1]))
-        q=routing_probabilities(p,rewards,xp=xp)
-    else:
-        p=xp.where(masks[1],reference[1],softmax(z[1]) if kind=='lookup' or kind.startswith('interpolated') else z[1])
-        q=p if kind=='lookup' else probabilities(p,kind,rewards,xp=xp)
+    p=xp.where(masks[1],reference[1],softmax(z[1]) if kind=='lookup' or kind.startswith('interpolated') else z[1])
+    q=p if kind=='lookup' else probabilities(p,kind,rewards,xp=xp)
     return (pi,q,tau),p
 
 
 def decode(z,reference,masks,c):
-    kind=getattr(c,'kind','neural_numeric' if hasattr(c,'router') else 'lookup')
+    kind=getattr(c,'kind','lookup')
     arrays,p=decode_arrays(z,reference,masks,kind,getattr(c,'rewards',ANCHORS[8]))
     if isinstance(c,RewardController):return RewardController(arrays[0],p,arrays[2],kind,c.rewards)
-    if hasattr(c,'router'):
-        from model.neural_router import NeuralController
-        return NeuralController(arrays[0],p,arrays[2],c.rewards)
     return Controller(*arrays)
 
 
@@ -188,9 +176,6 @@ def project_probabilities(target,degree):
 def install_plan(c,p):
     from model.native import install_plan as lookup_plan
     if not isinstance(c,RewardController):
-        if hasattr(c,'router'):
-            from model.neural_router import install_plan as neural_plan
-            return neural_plan(c,p)
         return lookup_plan(c,p)
     proposed,_,scope=lookup_plan(Controller(c.pi,c.q,c.tau),p)
     params=c.parameters.copy();masks=masks_for(c);m,n=p['node'],p['action']
@@ -214,32 +199,6 @@ def install_plan(c,p):
     return result,masks,scope
 
 
-def configuration(kind='lookup',peak=0.,role='pilot'):
-    if kind not in KINDS or role not in ('pilot','main') or not np.isfinite(peak) or peak<0:
-        raise ValueError('Known router, nonnegative peak, and pilot/main role required')
-    if kind not in ('lookup','neural_numeric') and peak!=0:
-        raise ValueError('Interpolation/polynomial variants have no auxiliary objective')
-    return dict(kind=kind,peak=float(peak),auxiliary='smoothness' if kind=='lookup' else
-        'occupancy' if kind=='neural_numeric' else 'none',experiment_role=role,
-        schedule='call_budget_frozen_at_trial_start_hold20_decay40_zero40',
-        minimum_completed_zero_phase_call_fraction=.2,projection_log_floor=PROJECTION_FLOOR,
-        polynomial_bias_sd=.5,polynomial_slope_sd=.03,polynomial_center=.46875,
-        clamp_real_queries=True,initial_action_deadline_matched=True,
-        final_selection='development_only' if role=='pilot' else 'registered_validation_then_locked_test')
-
-
-def parse_seeds(text):
-    result=[]
-    for item in text.split(','):
-        if '-' in item:
-            lo,hi=map(int,item.split('-'));result.extend(range(lo,hi+1))
-        else:result.append(int(item))
-    if not result or len(set(result))!=len(result) or any(x<0 or x>=2**31-100 for x in result):
-        raise ValueError('Distinct valid seeds required')
-    return result
-
-
-@lru_cache(maxsize=2)
 def basis_pseudoinverse(degree):
     result=np.linalg.pinv(basis(ANCHORS[8],degree))
     result.setflags(write=False)

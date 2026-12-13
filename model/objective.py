@@ -14,7 +14,7 @@ def functions(t, K, worlds, chunk=64, *, implementation='optimized',routing_enco
         raise ValueError('FSC DP requires a fresh JAX_ENABLE_X64=1 worker')
     if implementation not in ('reference','optimized'):
         raise ValueError('Unknown FSC DP implementation')
-    if routing_encoder not in ('lookup','neural_numeric'):raise ValueError('Unknown routing encoder')
+    if routing_encoder != 'lookup':raise ValueError('Unknown routing encoder')
     count = len(worlds)
     N, P, B = t.nodes, t.choices, t.B
     def unpack(x):
@@ -62,14 +62,7 @@ def functions(t, K, worlds, chunk=64, *, implementation='optimized',routing_enco
         return jax.lax.scan(add,jnp.asarray(0.,jnp.float64),(xx,yy,ww))[0]
     loss=optimized_loss if implementation=='optimized' else reference_loss
     def full(z, reference, masks, xx, yy, ww):
-        if routing_encoder=='lookup':
-            arrays=[jnp.where(m,r,jax.nn.softmax(a,-1)) for a,r,m in zip(z,reference,masks)]
-        else:
-            from model.neural_router import routing_probabilities
-            router=jax.tree_util.tree_map(lambda a,r,m:jnp.where(m,r,a),z[1],reference[1],masks[1])
-            arrays=(jnp.where(masks[0],reference[0],jax.nn.softmax(z[0],-1)),
-                routing_probabilities(router,t.rewards,xp=jnp),
-                jnp.where(masks[2],reference[2],jax.nn.softmax(z[2],-1)))
+        arrays=[jnp.where(m,r,jax.nn.softmax(a,-1)) for a,r,m in zip(z,reference,masks)]
         return loss(jnp.concatenate([a.ravel() for a in arrays]), xx, yy, ww)
     compiled = dict(value=jax.jit(loss), vg=jax.jit(jax.value_and_grad(loss)),
         full_vg=jax.jit(jax.value_and_grad(full)))

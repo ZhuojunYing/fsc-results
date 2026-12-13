@@ -206,31 +206,3 @@ def prepare_trial(s,o):
     o.aux_coefficient=coeff;o.kernels['set_coefficient'](coeff)
     o.cache={};o.verified={};o.details_cache={};o.bestJ=-np.inf
     o.current=o.best=s['incumbent'];o.score(s['incumbent'])
-
-
-def run_function(kind,peak):
-    from model.native import run_function as baseline
-    # Exact legacy optimizer execution for the two unregularized controls.
-    if peak==0 and kind in ('lookup','neural_numeric'):return baseline(kind)
-    from model.historical import tabu as native
-    from model.neural_router import plan_pool as neural_pool
-    namespace=dict(vars(native),Controller=Controller,pack=key_array,plan_key=plan_key,
-        plan_pool=neural_pool if kind=='neural_numeric' else plan_pool,
-        install_plan=routing.install_plan,masks_for=routing.masks_for,
-        _adam_init=adam_init,_adam_step=adam_step)
-    for f in (native.advance,native.run):
-        tree=ast.parse(textwrap.dedent(inspect.getsource(f)))
-        exec(compile(tree,native.__file__+'::reward_routing','exec'),namespace)
-    advance=namespace['advance']
-    def step(s,o):
-        refresh_training_bank(s,o)
-        if peak>0:prepare_trial(s,o)
-        elif s['stage']=='new_move':
-            s['reward_auxiliary']=dict(move=s['move'],coefficient=0.,call_start=o.budget.values)
-        old=len(s['trials']);advance(s,o)
-        if len(s['trials'])>old and s['trials'][-1]['status']=='completed':
-            trial=s['trials'][-1];trial['auxiliary_schedule']=dict(s['reward_auxiliary'])
-            trial['auxiliary_schedule']['call_end']=o.budget.values
-            trial['training_bank_generation']=s.get('training_bank_generation',0)
-    namespace['advance']=step
-    return namespace['run']

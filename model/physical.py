@@ -1,9 +1,6 @@
 """Frozen continuous quadratic routing and canonical bandit3 source policies."""
 from dataclasses import dataclass,replace
 import hashlib
-import io
-import json
-from pathlib import Path
 import numpy as np
 from scipy.special import softmax
 
@@ -65,47 +62,6 @@ class Source:
         return softmax(np.einsum('bf,bfj->bj',basis(observations),coefficients),axis=-1)
 
     def with_G(self,G):return replace(self,G=G)
-
-
-def load_bytes(blob):
-    with np.load(io.BytesIO(blob),allow_pickle=False) as f:
-        if 'schema' in f and str(f['schema'])=='quadratic_time_source_v1':
-            return Source(f['router'],f['p'],f['s'],f['cont'],f['d'],f['tau'],float(f['sigma']),f['G'],json.loads(str(f['metadata'])),int(f['initial']))
-        if 'metadata' in f:
-            meta=json.loads(str(f['metadata']))
-            if meta.get('schema')!='noisy_k4_followup_v1' or meta.get('kind')!='quadratic' or meta.get('clip'):
-                raise ValueError('Historical source must have unclipped continuous quadratic routing')
-            sigma=float(meta['sigma'])
-        else:
-            if str(f['schema'])!='quadratic_gaussian_bandit3_v1' or bool(f['clip_observations']):
-                raise ValueError('Not a historical unbounded quadratic source')
-            sigma=float(f['sigma']);meta=dict(quadrature_order=int(f['quadrature_order']))
-        pi=np.asarray(f['pi'],float);sample=pi[:,:3].sum(-1);stop=pi[:,3:].sum(-1)
-        if not np.isfinite(pi).all() or pi.min()<0 or abs(pi.sum(-1)-1).max()>1e-10:raise ValueError('Invalid original physical actor')
-        p=np.divide(pi[:,:3],sample[:,None],out=np.full_like(pi[:,:3],1/3),where=sample[:,None]>0)
-        d=np.divide(pi[:,3:],stop[:,None],out=np.full_like(pi[:,3:],1/3),where=stop[:,None]>0)
-        # The old checkpoints store physical probabilities, not their pre-
-        # underflow logits. Preserve/document the producing action_table's
-        # explicit initial uniform fallback; never invent lost finite logits.
-        metadata=dict(original=meta,physical_actor_sha256=digest(pi),
-            conditional_sampling='Normalize stored positive sample mass; original executed uniform fallback at exact zero mass',
-            sampling_zero_mass_rows=np.flatnonzero(sample==0).tolist(),choice_zero_mass_rows=np.flatnonzero(stop==0).tolist(),
-            original_logits_available=False,initial_uniform_fallback=bool(sample[0]==0),historical_GH_training_bias=True)
-        out=Source(f['parameters'],p,stop,sample,d,f['tau'],sigma,f['q'],metadata)
-        np.testing.assert_allclose(np.c_[out.cont[:,None]*out.p,out.s[:,None]*out.d],pi,atol=1e-15,rtol=1e-14)
-        return out
-
-
-def load(path):return load_bytes(Path(path).read_bytes())
-def save(path,source):
-    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True);temp=path.with_suffix('.tmp')
-    with temp.open('wb') as f:np.savez_compressed(f,schema='quadratic_time_source_v1',router=source.router,p=source.p,
-        s=source.s,cont=source.cont,d=source.d,tau=source.tau,sigma=source.sigma,G=source.G,
-        initial=source.initial,metadata=json.dumps(source.metadata,sort_keys=True))
-    temp.replace(path)
-
-
-def hashes(c):return {name:digest(getattr(c,name)) for name in ('router','p','s','cont','d','tau','G')}|dict(worlds=digest(WORLDS),initial=digest(np.asarray(c.initial)),sigma=digest(np.asarray(c.sigma)))
 
 
 def stationary_tables(c):

@@ -1,19 +1,16 @@
 # FSC results code
 
-This repository contains the noisy Bandit3 finite-state controller (FSC) and two policy-transfer analyses. An FSC starts at memory label zero and keeps one categorical memory label. It operates on fresh, continuous Gaussian observations of fixed hidden rewards. Utility is normalized reward minus 0.01 per observation, including the mandatory first observation. The deadline after 30 observations has its own terminal readout.
+Run dense quadratic finite-state controllers (FSCs) for noisy Bandit3 from scratch, then use those controllers in two policy analyses. The supported study grid is **K = 4, 8, 16, 32, 64** at **SD4 and SD6**. A controller starts at label zero, charges the first observation, and must choose an arm by observation 30. Utility is normalized reward minus 0.01 per observation.
 
-This is a code-only snapshot. The original registrations, trained checkpoints, observation banks, result CSVs, generated figures and analysis-workspace Git history are held separately. The checked-in numerical fixture was generated from small synthetic examples and contains no historical scores.
-
-| Package | Responsibility |
+| Package | Workflow |
 | --- | --- |
-| `model/` | Task, raw-observation routers, shared state and policy tables, dynamic programming, evaluation, optimizers and checkpoint I/O |
-| `sampling_only/` | Freeze memory and terminal readouts. Calibrate a joint-world decoder and learn five arm and six stop weights, individually or by pooling. |
-| `memory_only/` | Freeze acquisition. Train a fresh receiver's memory, stopping and terminal readouts under recorded replay or a frozen closed-loop arm table. |
-| `configs/`, `figures/`, `tests/`, `docs/` | Named presets, existing R figures, synthetic verification and the migration map |
+| `model/` | Train the full dense quadratic FSC with the historical GH128 search and choose a checkpoint on the independent checkpoint bank. |
+| `sampling_only/` | Learn stationary sampling and stopping weights while freezing memory and terminal choices. Fit individual or pooled actors, then transfer both weights zero-shot to another frozen controller. |
+| `memory_only/` | Learn fresh memory, stopping and choice policies from either recorded observations or a frozen sampling policy acting on the receiver's live memory label. |
 
-## Install and check
+The memory-only analyses retain the original 16-bin receiver router in both branches. This is the receiving model from the submitted experiment. The full FSC donors use the dense quadratic router throughout.
 
-Use Python 3.11 and keep the pinned requirements.
+## Install
 
 ```bash
 python3.11 -m venv .venv
@@ -24,73 +21,73 @@ python -m fsc_results.smoke
 python -m unittest discover
 ```
 
-The smoke check runs a fresh K4 model and small examples of both analyses. Each entry point has `--help`. The source checkout supplies the presets and scripts. To install the importable packages, also run `python -m pip install --no-deps .`.
+These checks use small synthetic workloads. Production fits require substantially more CPU time. Keep the repository root as your working directory for the configuration paths below.
 
-## Full controller
+## 1. Train the base FSCs
 
 ```bash
-python -m model.main train --config configs/model/historical_quadratic.json \
-  --recipe data/quadratic_training.json --output-dir runs/quadratic
+python -m model.main plan --seed-count 5
 
-python -m model.main evaluate --config configs/model/historical_quadratic.json \
-  --checkpoint data/selected_quadratic.npz
+python -m model.main train --config configs/model/dense_quadratic.json \
+  --recipe configs/model/quadratic_recipe.json --base-dir runs/base \
+  --sigma 4 --K 4 --seed 1
+
+python -m model.main evaluate --config configs/model/dense_quadratic.json \
+  --sigma 4 --K 4 --checkpoint runs/base/SD4/K4/seed1/calls_20000.npz
 ```
 
-- **Historical quadratic** uses the joint six-way policy, continuous quadratic router and GH128 during fitting. Supply the original native settings, cumulative objective-call milestones, trial count and checkpoint-bank seeds. The historical runner retains protected and released Adam and training-world refresh. Milestone selection uses continuous checkpoint-bank utility.
-- **Lookup Stage A** uses the factorized policy, 16 SD-specific bins, analytic Gaussian bin masses and direct Adam. Use `configs/model/lookup_stage_a.json` with the recorded `multiplier` and `checkpoint_steps` in the recipe. One allowance is 6,666 updates and the fit retains its original eligibility window. The preset supports SD4 and SD6. Zero observation noise is supported by the quadratic model.
+Run each requested slot independently. Five seeds per SD/K cover the matched memory study. Use `--seed-count 30` for the full pooled sampling grid. Source preparation automatically reads each base fit's `selection.json` and verifies its selected checkpoint, which may come from an earlier milestone. The example evaluation explicitly scores the 20,000-call milestone. Use `--resume` only with a trusted local fit directory and its original settings.
 
-The evaluation command reports integrated population scores. For continuous execution, use `model.quadratic.simulate` with its physical-arm/timestep bank or `model.evaluation.conditional_trials` with a lookup controller and the specified per-arm/visit bank. The model APIs and recipe schema are described in [reproducibility notes](docs/reproducibility.md).
-
-## Sampling and stopping only
+## 2. Sampling and stopping only
 
 ```bash
-single=configs/sampling_only/stationary_single_z.json
+individual=configs/sampling_only/stationary_single_z.json
 pooled=configs/sampling_only/stationary_pooled_z.json
 
-python -m sampling_only.main calibrate --config "$single" \
-  --source data/reference_quadratic.npz --output-dir runs/calibration
+python -m sampling_only.main plan > runs/sampling_plan.json
+python -m sampling_only.main register --base-dir runs/base --cache-dir runs/calibrated \
+  --output runs/sampling_sources.json
 
-python -m sampling_only.main fit --config "$single" --registry data/sources.json \
-  --index 0 --output-dir runs/actor
+python -m sampling_only.main calibrate --config "$pooled" \
+  --registry runs/sampling_sources.json --index 0
 
-python -m sampling_only.main pool --config "$pooled" --registry data/pooled_sources.json \
-  --actor 0 --output-dir runs/pooled_actor
+python -m sampling_only.main fit --config "$individual" \
+  --registry runs/sampling_sources.json --index 0 --output-dir runs/individual_0
 
-python -m sampling_only.main transfer --config "$pooled" --registry data/pooled_sources.json \
-  --selected runs/pooled_actor/selection.json --target 1 --output-dir runs/transfer
+python -m sampling_only.main pool --config "$pooled" \
+  --registry runs/sampling_sources.json --actor 0 --output-dir runs/pool_0
 
-python -m sampling_only.main summarize runs/transfer/report.json
+python -m sampling_only.main transfer --config "$pooled" \
+  --registry runs/sampling_sources.json --selected runs/pool_0/selection.json \
+  --target 1 --output-dir runs/pooled_transfer_0_1
+
+python -m sampling_only.main summarize runs/pooled_transfer_0_1/report.json
 ```
 
-Use a target from the actor's held-out fold. Calibration uses the original joint belief over all 512 worlds. It computes the frozen transition tensor at adaptive tolerances `1e-10` and `1e-11`. The separate adaptive VOI calculation uses that belief and retains its independent composite check. You can also supply a certified kernel with `--kernel` and `--certificate`, or use authenticated archived feature caches directly in the registry. The registry supplies the original seed slots, banks and checkpoint steps.
+Calibrate every source or target needed by a fit or transfer. The example pooled actor uses the first SD4 K4 fold and requires its 15 registered training controllers. Target 1 is in that actor's held-out fold. The individual transfer command uses the individual config and selection receipt. The sampling plan lists all pooled target IDs. Controller indices are shared across both sampling modes.
 
-Both fitting modes use 6,666 Adam updates (20,000 charged objective calls). Individual selection uses 5,000 checkpoint trials and a separate 10,000-trial audit. Pooled selection compares three starts and uses the mean 10,000-trial validation utility across the training controllers. The pooled objective averages controller gradients at shared weights before taking each Adam step. Each same-K pool uses a registered 15/15 fold. The registered all-capacity pools have 60 training controllers. Zero-shot transfer keeps both selected weight vectors fixed while it substitutes the target's features, memory and terminal readouts. Reports contain exact population scores and separate continuous-observation test scores.
+The frozen router is certified using adaptive tolerances `1e-10` and `1e-11`. The separate VOI computation uses a stationary joint-world decoder and an independent composite-integration check. Each actor uses 6,666 Adam updates. Selection and test use distinct seeds. The pooled actor averages gradients before each update and selects among three starts using training-controller validation. K64 uses grouped reward-index operations and resumable quadrature row blocks. You can use `--workers` for K64 integration after setting `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1` and `MKL_NUM_THREADS=1`.
 
-## Memory, stopping and choice only
+## 3. Matched memory, stopping and choice
 
 ```bash
-replay=configs/memory_only/replay_receiver.json
+python -m memory_only.main plan > runs/memory_plan.json
+python -m memory_only.main register --config configs/memory_only/matched.json \
+  --base-dir runs/base --output-dir runs/memory
 
-python -m memory_only.main generate --config "$replay" --kind lookup \
-  --source data/lookup_donor.npz --role train \
-  --world-seed "$TRAIN_WORLD" --policy-seed "$TRAIN_POLICY" --output-dir runs/train_bank
+python -m memory_only.main prepare --output-dir runs/memory --index 0
+python -m memory_only.main fit --output-dir runs/memory --index 0
+python -m memory_only.main fit --output-dir runs/memory --index 1
 
-python -m memory_only.main fit --config "$replay" --train-bank runs/train_bank/bank.npz \
-  --checkpoint-bank data/checkpoint/bank.npz --output-dir runs/replay
-
-python -m memory_only.main evaluate --config "$replay" \
-  --checkpoint runs/replay/fit/selected_1.npz --test-bank data/test/bank.npz \
-  --receiver-seed "$RECEIVER_TEST_SEED" --output-dir runs/replay_test
-
-python -m memory_only.main summarize runs/replay_test/report.json
+python -m memory_only.main evaluate --output-dir runs/memory --index 0 --split validation
+python -m memory_only.main evaluate --output-dir runs/memory --index 1 --split validation
 ```
 
-Use the registered world and policy seeds for each role. Bank generation supports lookup FSCs, quadratic FSCs and saved BMPS policies through `--kind`. The source produces a full 30-observation history. The receiver uses a prefix of the recorded arms and observations and marginalizes its own memory and termination on that prefix. The replay receiver has no sampling head. One Stage B allowance is 200 epochs with batch size 256, clipped gradients and Optax Adam.
+`prepare` takes a source index. `fit` and `evaluate` take a fit index. The plan pairs all donor and receiver capacities within each SD and seed. In the example, fits 0 and 1 compare the two acquisition methods for donor K4, receiver K4, SD4, seed 1. Cross-K closed-loop fits require preparation of the donor and the same-seed full FSC at the receiving K. Pass `--calibration-dir runs/calibrated` to reuse a matching kernel already computed for sampling-only.
 
-For the distinct closed-loop experiment, use `configs/memory_only/closed_loop_receiver.json` and `--arm-table data/frozen_arms.npz` on `fit` and `evaluate`. Final evaluation uses the registered independent `--world-seed` and `--policy-seed`. The frozen sampler sees the receiving label and the step index specified by the archived table. The generating source has no live state in this experiment. The lookup (`L`) and quadratic (`Q`) receiver families stay explicit.
+After validating the replay fits for a source, prepare its held-out bank with `python -m memory_only.main prepare-test --output-dir runs/memory --index 0`. Then run `evaluate --split test` for each fit after its validation. Once all fits have test reports, `python -m memory_only.main collect --output-dir runs/memory` writes per-seed scores, means and paired contrasts under `runs/memory/results/`.
 
-## Artifacts and figures
+- **Replay** uses full 30-observation histories generated by a donor operating on its own changing memory label. The receiver sees the recorded arms and observations.
+- **Closed loop** uses a frozen time-indexed sampling table. That table chooses arms using the receiver's current memory label as it changes. For cross-K pairs, it projects the donor's arm probabilities through the joint-world space. Both methods start from the same independent receiving draw for a given SD, K and seed.
 
-Start each run in a fresh directory. Use `--resume` only for trusted local fit state with its original inputs and settings. Archived array checkpoints are read with pickle disabled. Legacy optimizer states need their producing workflow and authenticated manifest unless they already match the portable local state format and run identity.
-
-The two standalone R scripts use original summary CSVs with documented columns and write to `figures/plots/`. See [figure inputs](figures/README.md), [artifact formats](docs/reproducibility.md), and the [migration and verification record](docs/migration.md).
+The complete memory grid has 50 base FSCs and 500 receiver fits. The presets contain the original replay budget multipliers and the closed-loop optimizer uses 6,666 updates. See [reproducibility details](docs/reproducibility.md) for exact budgets, inputs and certification.

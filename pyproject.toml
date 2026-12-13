@@ -13,4 +13,4 @@ dynamic = ["dependencies"]
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
-include = ["model", "model.*", "sampling_only", "memory_only", "fsc_results", "model_jax", "noisy_fsc_k4"]
+include = ["model", "model.*", "sampling_only", "memory_only", "fsc_results"]

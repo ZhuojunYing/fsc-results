@@ -12,7 +12,7 @@ import numpy as np
 from model import native as core, quadratic
 from model import reward_router as routing
 from model.historical import tabu
-from model import lookup, training as fit, io
+from model import lookup, io
 from memory_only import sources as streams, replay as replay_ops, training as memory_fit
 from memory_only import closed_loop as closed, closed_loop_training as closed_training
 from model.routers import Controller, factor
@@ -94,15 +94,13 @@ def collect():
     put('transfer_RNJ_',transfer.forward(t,candidate,table['first'],worlds)['population'])
     out['folds']=np.asarray(json.dumps(design.split(),sort_keys=True))
     for sd in (4.,6.):
-        z=lookup.initial(sd,2,7)
-        put(f'lookup{sd:g}_',z)
         edges,masses=lookup.geometry(sd)
         put(f'bins{sd:g}_',dict(edges=edges,masses=masses,bins=lookup.bins(np.r_[edges-1e-12,edges,edges+1e-12],sd)))
     s,p,d=factor(c.pi)
     native_source=SimpleNamespace(sigma=4.,p=p,stop=c.pi[:,3:].sum(-1),d=d,tau=c.tau,
        z=pack(c),query_selected=source.query_selected)
     generated=streams.generate(streams.exogenous(7,4.,321,456),native_source)
-    put('histories_',generated)
+    put('histories_', {key: generated[key] for key in ('arms', 'signals', 'bins', 'worlds', 'payoffs')})
     bank={k:generated[k] for k in ('arms','signals','bins','payoffs')}
     initial=lookup.initial(4.,2,7,receiver=True)
     put('receiver_',initial)
@@ -113,22 +111,10 @@ def collect():
     put('closed_',closed.population(closed.make(initial,4.,'L'),f))
     with tempfile.TemporaryDirectory() as folder:
         root=Path(folder)
-        paths=[root/'lookup',root/'lookup_resumed']
-        def run_full(path, **kw): return fit.full(path,lookup.initial(4.,2,7),4.,3,[0,1,2,3],{'seed':7},standard=3,**kw)
-        assert run_full(paths[0])
-        assert not run_full(paths[1],max_updates=1)
-        assert run_full(paths[1])
         def snapshot(path):
             pointer=read(path/'resume.json')
             with (path/pointer['file']).open('rb') as stream:
                 return pickle.load(stream)['state']
-        for label,path in zip(('joint','resumed'),paths):
-            final=snapshot(path)
-            out[label+'_counters']=np.array([final[k] for k in ('step','calls','gradients','best_step')])
-            for key in ('z','m','v','age'):
-                put(label+'_'+key+'_',final[key])
-            selected,_=lookup.load(path/'selected_1.npz')
-            put(label+'_selected_',selected)
         replay_config=dict(batch=4,epochs=2,learning_rate=.003,gradient_clip=10.,checkpoint_every=1)
         replay_run=root/'replay'
         assert not memory_fit.replay(replay_run,initial,4.,bank,bank,2,replay_config,{'seed':7},max_updates=1)

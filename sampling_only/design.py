@@ -1,14 +1,13 @@
 """Outcome-independent source slots, complementary folds and Z-only work grid."""
 import numpy as np
 
-KS=(4,8,16,32)
-SDS=(4.,6.)
+from model.study import CAPACITIES as KS, SIGMAS as SDS, source_slots
+
 SPLIT_SEED=20261210
 
 
 def sources():
-    return [dict(index=i,sigma=sd,K=K,seed=s,nominal_seed=s,actual_rng_seed=s)
-        for i,(sd,K,s) in enumerate((sd,K,s) for sd in SDS for K in KS for s in range(1,31))]
+    return source_slots(range(1,31))
 
 
 def split():
@@ -32,11 +31,11 @@ def grid(rows,folds):
                 for i in heldout:
                     cells.append(dict(index=len(cells),actor=slot['index'],target=i,sigma=sd,fold=f['fold'],
                         donor_K=capacity,target_K=rows[i]['K'],seed=rows[i]['seed'],mode='Z'))
-    assert (len(slots),len(fits),len(cells))==(20,60,1200)
-    assert sum(len(s['train']) for s in slots)==480
+    assert (len(slots),len(fits),len(cells))==(24,72,1800)
+    assert sum(len(s['train']) for s in slots)==600
     for s in slots:
         assert not set(s['train']) & set(s['heldout'])
-        assert len(s['train'])==(60 if s['capacity']=='U' else 15) and len(s['heldout'])==60
+        assert len(s['train'])==(75 if s['capacity']=='U' else 15) and len(s['heldout'])==75
         if s['capacity']=='U':
             assert all(sum(rows[i]['K']==K for i in s['train'])==15 for K in KS)
     return slots,fits,cells

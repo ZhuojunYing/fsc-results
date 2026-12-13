@@ -3,7 +3,7 @@ import numpy as np
 from memory_only.sources import exogenous
 from memory_only.sampling import posterior
 from model.diagnostics import draw
-from memory_only.bmps_streams import rank_weights
+from memory_only.sampling import rank_weights
 from model.evaluation_checks import boundary_check
 from model import physical as model
 

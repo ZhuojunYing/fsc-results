@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 import numpy as np
 from model.io import read,write,sha
-from model.training import fresh
+from memory_only.training import fresh
 from model.io import restore, save_state
 from model.adam import adam
 from memory_only.closed_loop_schedule import POINTS

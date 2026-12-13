@@ -6,11 +6,8 @@ an input; the mandatory first sample and deadline are external interfaces.
 DP integrates policy/routing randomness exactly conditional on a fixed bank
 of worlds. A sampled bank is not an exact population objective.
 """
-import ast
 from functools import lru_cache
 import hashlib
-import inspect
-import textwrap
 import numpy as np
 from model.evaluation import forward, forward_reference, simulate, simulate_reference
 from model.objective import functions
@@ -86,59 +83,11 @@ def install_plan(c, p):
     return Controller(*arrays), tuple(masks), dict(sampled_node=action if action < N else None)
 
 
-@lru_cache(maxsize=2)
-def run_function(routing_encoder='lookup'):
-    """Reuse the native protected/released Adam tabu state machine privately."""
-    from model.historical import tabu as native
-    if routing_encoder not in ('lookup','neural_numeric'):raise ValueError('Unknown routing encoder')
-    namespace = dict(vars(native), Controller=Controller, pack=key_array,
-        plan_pool=plan_pool, plan_key=plan_key, install_plan=install_plan)
-    for f in (native._adam_init, native._adam_step, native.advance, native.run):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(f)))
-        if f is native._adam_step:
-            class Dispatch(ast.NodeTransformer):
-                count = 0
-                def visit_If(self, node):
-                    if ast.unparse(node.test) == 'o.t.T == 4':
-                        self.count += 1
-                        return ast.parse('kernels=o.kernels').body[0]
-                    return self.generic_visit(node)
-            dispatch = Dispatch(); tree = dispatch.visit(tree)
-            if dispatch.count != 1: raise ValueError('Native tabu kernel dispatch changed')
-        ast.fix_missing_locations(tree)
-        exec(compile(tree, native.__file__+'::disjoint', 'exec'), namespace)
-    if routing_encoder=='neural_numeric':
-        from model import neural_router as neural
-        namespace.update(_adam_init=neural.adam_init,_adam_step=neural.adam_step,
-            plan_pool=neural.plan_pool,install_plan=neural.install_plan,masks_for=neural.masks_for)
-    advance = namespace['advance']
-    def advance_with_refresh(s, o):
-        refresh_training_bank(s, o)
-        history_start = len(o.budget.history); event_start = len(o.events)
-        advance(s, o)
-        if s['settings'].get('refresh_training_worlds'):
-            generation = s.get('training_bank_generation', 0)
-            for entry in o.budget.history[history_start:]: entry['training_bank_generation'] = generation
-            for entry in o.events[event_start:]: entry['training_bank_generation'] = generation
-            if s['trials']: s['trials'][-1].setdefault('training_bank_generation', generation)
-    namespace['advance'] = advance_with_refresh
-    return namespace['run']
-
-
-
-
-
-
-
-
-
-
 class Oracle:
     """Hashed, bounded memoization; independently verify accepted DP values."""
     def __init__(self, t, c, worlds, settings, budget, kernels=None):
         self.t, self.worlds, self.settings, self.budget = t, worlds, settings, budget
-        self.kernels = kernels or functions(t, c.K, worlds, settings['chunk'],
-            routing_encoder='neural_numeric' if hasattr(c,'router') else 'lookup')
+        self.kernels = kernels or functions(t, c.K, worlds, settings['chunk'])
         self.cache = {}; self.verified = {}; self.cache_hits = 0
         self.current = self.best = c; self.bestJ = -np.inf; self.best_phase = self.phase = 'initial'
         self.events = []; self.details_cache = {}; self.observer = None

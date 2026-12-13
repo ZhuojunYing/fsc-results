@@ -37,11 +37,8 @@ class Controller:
         with np.load(path, allow_pickle=False) as f:
             if 'routing_encoder' not in f:return cls(f['pi'], f['q'], f['tau'])
             kind=str(f['routing_encoder'])
-        if kind!='neural_numeric':
-            from model.reward_router import RewardController
-            return RewardController.load(path)
-        from model.neural_router import NeuralController
-        return NeuralController.load(path)
+        from model.reward_router import RewardController
+        return RewardController.load(path)
 
 
 def pack(c): return np.concatenate([a.ravel() for a in (c.pi, c.q, c.tau)])

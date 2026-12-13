@@ -19,17 +19,8 @@ class ModelConfig:
     clip_observations: bool = False
 
     def __post_init__(self):
-        if self.router == "lookup16":
-            if (self.policy, self.integration) != ("factorized", "analytic_bins16"):
-                raise ValueError("Lookup Stage A requires the factorized policy and analytic bin masses")
-            if (self.sigma not in (4, 6) or self.horizon != 30 or self.cost != .01
-                    or self.clip_observations):
-                raise ValueError("Lookup Stage A is registered at SD4/6, T30, cost .01, unclipped")
-        elif self.router == "quadratic":
-            if (self.policy, self.integration) != ("joint", "gh128"):
-                raise ValueError("The historical quadratic fit uses a joint policy and GH128")
-        else:
-            raise ValueError(f"Unknown router {self.router}")
+        if (self.router, self.policy, self.integration) != ("quadratic", "joint", "gh128"):
+            raise ValueError("The full FSC uses a dense quadratic router, joint policy and GH128")
         if type(self.K) is not int or self.K < 2 or type(self.seed) is not int or not 0 <= self.seed < 2**31 - 100:
             raise ValueError("Use integer K >= 2 and a valid independent seed")
         self.task()
