@@ -17,11 +17,9 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 export JAX_ENABLE_X64=1 JAX_PLATFORM_NAME=cpu
-python -m fsc_results.smoke
-python -m unittest discover
 ```
 
-These checks use small synthetic workloads. Production fits require substantially more CPU time. Keep the repository root as your working directory for the configuration paths below.
+Run the commands below from the repository root so the configuration paths resolve.
 
 ## 1. Train the base FSCs
 

@@ -3,7 +3,6 @@
 .venv/
 __pycache__/
 *.py[cod]
-.pytest_cache/
 data/
 runs/
 results/
@@ -14,9 +13,6 @@ figures/plots/
 *.npy
 *.pkl
 *.log
-
-# Synthetic regression data, kept separate from historical results.
-!tests/fixtures/synthetic_baseline.npz
 
 build/
 dist/
