@@ -5,6 +5,8 @@ from model.integration import fixed_rule
 
 ARM_FEATURES=('mean_minus_best_mean','P_best_ties_split','reward_SD','VOI','VPI_arm')
 
+STOP_FEATURES = ('intercept','best_mean','max_VOI','max_VPI_arm','VPI_all','value_gap')
+
 
 def features(belief, worlds, normalizer, sigma, eps=1e-10, *, integrate=quad_vec):
     b=np.asarray(belief,float);worlds=np.asarray(worlds,float);R=worlds/normalizer
@@ -39,7 +41,9 @@ def features(belief, worlds, normalizer, sigma, eps=1e-10, *, integrate=quad_vec
     full=float(b@R.max(-1)-best)
     if max(vpi)>full+1e-8:raise ValueError('Item/full perfect-information ordering failed')
     arm=np.stack((mu-best,pbest,sd,voi,vpi),-1)
-    return arm,dict(errors=errors,mean=mu.tolist(),VPI_all=full,
+    ordered = np.sort(mu)
+    stop = np.array([1., best, max(voi), max(vpi), max(0., full), ordered[-1] - ordered[-2]])
+    return arm, stop, dict(errors=errors,mean=mu.tolist(),VPI_all=full,
         units='Payoffs normalized once by the task normalizer; likelihood uses raw rewards and raw observation SD',
         model='Full joint belief, including correlations; full-retention hypothetical feature calculations only')
 

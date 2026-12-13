@@ -1,7 +1,5 @@
-"""Outcome-independent source slots, complementary folds and arm-only transfers."""
+"""Outcome-independent source slots, complementary folds."""
 import numpy as np
-
-from sampling_only import policy
 
 from model.study import CAPACITIES as KS, SIGMAS as SDS, source_slots
 
@@ -32,7 +30,7 @@ def grid(rows,folds):
                         perturbation_seed=[SPLIT_SEED,f['fold'],start,713821],perturbation_SD=0. if start==0 else .1))
                 for i in heldout:
                     cells.append(dict(index=len(cells),actor=slot['index'],target=i,sigma=sd,fold=f['fold'],
-                        donor_K=capacity,target_K=rows[i]['K'],seed=rows[i]['seed'],mode=policy.POLICY_HEAD))
+                        donor_K=capacity,target_K=rows[i]['K'],seed=rows[i]['seed'],mode='Z'))
     assert (len(slots),len(fits),len(cells))==(24,72,1800)
     assert sum(len(s['train']) for s in slots)==600
     for s in slots:
@@ -44,10 +42,13 @@ def grid(rows,folds):
 
 
 def initializer(fit):
-    z=policy.initial_weights()
+    from sampling_only.policy import initial_weights
+
+    z = initial_weights()
     if fit['start']:
         rng=np.random.default_rng(np.random.SeedSequence(fit['perturbation_seed']))
-        z['p']+=rng.normal(0,fit['perturbation_SD'],z['p'].shape)
+        for name in ('p', 's'):
+            z[name] += rng.normal(0, fit['perturbation_SD'], z[name].shape)
     return z
 
 

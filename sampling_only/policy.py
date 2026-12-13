@@ -1,27 +1,36 @@
-"""Trainable conditional arm selection with a fixed ordinary terminal head."""
+"""Stationary arm selection and stopping over frozen controller features."""
 
 import numpy as np
 
-POLICY_HEAD = "sampling"
-N_FEATURES = 5
+POLICY_HEAD = "sampling_stopping"
+METHOD = "stationary_joint_z_15x15_v1"
+WEIGHT_SIZES = {"p": 5, "s": 6}
 
 
 def initial_weights():
-    return {"p": np.zeros(N_FEATURES)}
+    return {"p": np.zeros(5), "s": np.r_[np.log(.05 / .95), np.zeros(5)]}
 
 
 def validate_weights(weights):
-    if set(weights) != {"p"}:
-        raise ValueError("An arm-only checkpoint must contain exactly the sampling weight vector 'p'")
-    p = np.asarray(weights["p"])
-    if p.shape != (N_FEATURES,) or p.dtype.kind != "f" or not np.isfinite(p).all():
-        raise ValueError(f"Expected {N_FEATURES} finite floating-point sampling weights")
+    if weights.keys() != WEIGHT_SIZES.keys():
+        raise ValueError("Expected joint sampling weights 'p' and stopping weights 's'")
+    for name, size in WEIGHT_SIZES.items():
+        values = np.asarray(weights[name])
+        if values.shape != (size,) or values.dtype != np.float64 or not np.isfinite(values).all():
+            raise ValueError(f"Expected {size} finite float64 weights in '{name}'")
 
 
-def actions(weights, arm, continuation, terminal, xp=np):
-    """Use the reference controller's mass and choice for every stop action."""
+def probabilities(weights, arm, stop, xp=np):
     score = xp.einsum("mif,f->mi", xp.asarray(arm), weights["p"])
     e = xp.exp(score - xp.max(score, axis=-1, keepdims=True))
     sampling = e / e.sum(axis=-1, keepdims=True)
-    ordinary = xp.concatenate((continuation[:, None] * sampling, terminal), axis=-1)
+    logit = xp.asarray(stop) @ weights["s"]
+    stopping = xp.exp(-xp.logaddexp(0., -logit))
+    continuation = xp.exp(-xp.logaddexp(0., logit))
+    return sampling, stopping, continuation
+
+
+def actions(weights, arm, stop, choice, xp=np):
+    sampling, stopping, continuation = probabilities(weights, arm, stop, xp)
+    ordinary = xp.concatenate((continuation[:, None] * sampling, stopping[:, None] * choice), axis=-1)
     return ordinary, sampling[0]

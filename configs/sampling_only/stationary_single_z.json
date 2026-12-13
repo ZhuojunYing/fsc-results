@@ -1,1 +1,0 @@
-{"sampling": {"variant": "stationary_single", "steps": 6666, "learning_rate": 0.03, "checkpoint_trials": 5000, "validation_trials": 10000, "test_trials": 20000}}

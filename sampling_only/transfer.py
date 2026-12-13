@@ -1,4 +1,4 @@
-"""Apply learned conditional arm weights to a frozen target controller."""
+"""Apply learned sampling and stopping weights to a frozen target controller."""
 
 import numpy as np
 
@@ -7,10 +7,9 @@ from sampling_only import policy
 
 def tables(c, data, weights):
     policy.validate_weights(weights)
-    continuation = c.pi[:, :3].sum(axis=-1)
-    pi, first = policy.actions(weights, data["arm"], continuation, c.pi[:, 3:])
+    pi, first = policy.actions(weights, data["arm"], data["stop"], data["d"])
     if not np.isfinite(pi).all() or abs(pi.sum(axis=-1) - 1).max() > 1e-12:
-        raise ValueError("Invalid arm-only action table")
+        raise ValueError("Invalid joint sampling and stopping table")
     return c.replace(pi=pi, q_override=c.q), first
 
 

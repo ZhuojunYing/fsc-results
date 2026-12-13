@@ -15,8 +15,8 @@ class SamplingConfig:
     test_trials: int = 20000
 
     def __post_init__(self):
-        if self.variant not in ("stationary_single", "stationary_pooled_z"):
-            raise ValueError("Choose stationary_single or stationary_pooled_z")
+        if self.variant != "stationary_pooled_z":
+            raise ValueError("Use the stationary_pooled_z configuration")
         if (self.steps, self.learning_rate, self.checkpoint_trials, self.validation_trials, self.test_trials) != (
             6666, .03, 5000, 10000, 20000
         ):

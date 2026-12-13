@@ -81,15 +81,15 @@ def feature_functions(t, worlds, actions):
     pay = j.asarray(t.payoffs(worlds))
     weights = j.ones(len(worlds))
 
-    def loss(z, G, arm, continuation, terminal, tau):
-        pi, first = actions(z, arm, continuation, terminal, j)
+    def loss(z, G, arm, stop, choice, tau):
+        pi, first = actions(z, arm, stop, choice, j)
         return objective(pi, G, tau, pay, j.asarray(obs), j.asarray(ids), j.asarray(mask),
                          t.opportunity, t.T, weights, j, first=first)
 
-    def flow(z, G, arm, continuation, terminal, tau):
+    def flow(z, G, arm, stop, choice, tau):
         from types import SimpleNamespace
 
-        pi, first = actions(z, arm, continuation, terminal)
+        pi, first = actions(z, arm, stop, choice)
         c = SimpleNamespace(K=len(pi), pi=pi, q=G, tau=tau)
         result = forward(t, c, first, worlds)["population"]
         return np.array([result["reward"], result["observations"], result["J"]])

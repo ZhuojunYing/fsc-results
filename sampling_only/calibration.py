@@ -5,8 +5,9 @@ from scipy.integrate import quad_vec
 
 from model import frozen, integration, io, occupancy, quadratic, study
 from model.environment import task
+from model.initialization import factor
 from model.routers import Controller
-from sampling_only import features
+from sampling_only import features, policy
 
 
 def load_controller(path):
@@ -64,15 +65,15 @@ def pooled_features(*args):
         audit.append(dict(factors=[8, 16], difference=difference, error=max(r[1] for r in results)))
         return results[-1]
 
-    arm, report = features.features(*args, integrate=refine)
-    return arm, dict(report, numerical_refinement=audit)
+    arm, stop, report = features.features(*args, integrate=refine)
+    return arm, stop, dict(report, numerical_refinement=audit)
 
 
-def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, pooled=False, workers=1):
+def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, workers=1):
     controller = load_controller(source_path)
     if kernel_path is None:
         if controller.K < 64:
-            G, certificate = adaptive_kernel(controller, pooled)
+            G, certificate = adaptive_kernel(controller, pooled=True)
         else:
             t = task(controller.sigma)
             def score(values):
@@ -82,10 +83,20 @@ def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, p
                                               folder/"integration", score, workers)
     else:
         certificate = io.read(certificate_path)
-        if (certificate.get("status"), certificate.get("source_sha256"), certificate.get("kernel_sha256"),
-                certificate.get("tolerances")) != ("passed", io.sha(source_path), io.sha(kernel_path), [1e-10, 1e-11]):
-            raise ValueError("Certified kernel receipt does not bind this source and both historical tolerances")
         G = io.arrays(kernel_path)["G"]
+        digest = io.sha(kernel_path)
+        if "feature_sha256" in certificate:
+            bound = certificate["feature_sha256"] == digest and certificate["kernel_digest"] == io.sha_array(G)
+            tolerances = certificate["certificate"]["tolerances"]
+        else:
+            bound = certificate.get("kernel_sha256") == digest
+            tolerances = certificate.get("tolerances")
+        if not bound or (certificate.get("status"), certificate.get("source_sha256"), tolerances) != (
+            "passed", io.sha(source_path), [1e-10, 1e-11]
+        ):
+            raise ValueError("Certified kernel receipt does not bind this source and both historical tolerances")
+        if "feature_sha256" in certificate:
+            certificate = certificate["certificate"]
     integration.valid_rows(G)
     if G.shape != controller.q.shape:
         raise ValueError("Certified kernel has a different controller geometry")
@@ -96,16 +107,16 @@ def calibrate(source_path, folder, kernel_path=None, certificate_path=None, *, p
     B = ev["b_ord"].copy()
     defined = ev["ordinary_defined"]
     B[~defined] = 1 / len(worlds)
-    calculate = pooled_features if pooled else features.features
-    pairs = [calculate(b, worlds, t.reward_norm, t.sigma) for b in B]
+    pairs = [pooled_features(b, worlds, t.reward_norm, t.sigma) for b in B]
     data = dict(G=G, B=B, defined=defined, arm=np.asarray([p[0] for p in pairs]),
-                worlds=worlds,
+                stop=np.asarray([p[1] for p in pairs]), d=factor(controller.pi)[2],
+                tau=controller.tau, worlds=worlds,
                 original_ordinary_mass=ev["ordinary_mass"])
     path = folder / "frozen.npz"
     io.save_arrays(path, **data)
-    report = dict(status="passed", source_sha256=io.sha(source_path), feature_sha256=io.sha(path),
+    report = dict(method=policy.METHOD, status="passed", source_sha256=io.sha(source_path), feature_sha256=io.sha(path),
                   kernel_digest=io.sha_array(G), sigma=controller.sigma, K=controller.K,
-                  certificate=certificate, features=[p[1] for p in pairs])
+                  certificate=certificate, features=[p[2] for p in pairs])
     io.write(folder / "calibration.json", report)
     return report
 
@@ -118,6 +129,8 @@ def registered_asset(item, base):
     cache = io.input_path(item["features"], base)
     receipt = io.input_path(item["calibration_receipt"], base)
     checks = io.read(receipt)
+    if checks.get("method") != policy.METHOD:
+        raise ValueError("Calibrate for joint sampling and stopping; an earlier certified G can be reused")
     data = io.arrays(cache)
     c = load_controller(source_path)
     if (checks.get("status"), checks.get("source_sha256"), checks.get("feature_sha256"),
@@ -129,9 +142,11 @@ def registered_asset(item, base):
     integration.valid_rows(data["G"])
     worlds, _ = occupancy.population(task(c.sigma))
     np.testing.assert_array_equal(data["worlds"], worlds)
-    if data["arm"].shape != (c.K, 3, 5):
+    if data["arm"].shape != (c.K, 3, 5) or data["stop"].shape != (c.K, 6):
         raise ValueError("Wrong feature dimensions")
-    if not np.isfinite(data["arm"]).all():
+    if not np.isfinite(data["arm"]).all() or not np.isfinite(data["stop"]).all():
         raise ValueError("Nonfinite feature values")
+    np.testing.assert_array_equal(data["d"], factor(c.pi)[2])
+    np.testing.assert_array_equal(data["tau"], c.tau)
     files = (source_path, cache, receipt)
     return c.replace(q_override=data["G"]), data, {str(p): io.sha(p) for p in files}

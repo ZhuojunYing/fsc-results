@@ -31,28 +31,8 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
     by_step = set(checkpoints)
     if not set(ELIGIBLE).issubset(by_step) or min(by_step) < 0 or max(by_step) != config.steps:
         raise ValueError("Provide the original checkpoint steps, including all three eligible milestones")
-    if fold is None:
-        c, data = items[0]
-        kernels = training.functions(t, c.K)
-        args = training.inputs(c, data)
+    pool = training.Pool(t, items)
 
-        def vg(z):
-            return kernels["vg"](z, *args)
-
-        def initial_objective(z):
-            return -float(kernels["value"](z, *args))
-
-        def independent(z):
-            candidate, first = transfer.tables(c, data, z)
-            return float(evaluation.forward(t, candidate, data["worlds"], first=first)["utility"].mean())
-        objective = independent
-    else:
-        pool = training.Pool(t, items)
-        vg = pool.vg
-        objective = pool.value
-        def independent(z):
-            return float(pool.independent(z)[2])
-        initial_objective = objective
     keys = ("checkpoint", "validation") if fold is None else (f"checkpoint_f{fold}", f"validation_f{fold}")
     for row in rows:
         if row["banks"][keys[0]] == row["banks"][keys[1]]:
@@ -63,7 +43,7 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
     else:
         policy.validate_weights(initial)
         state = adam.init(initial)
-        if abs(initial_objective(state["z"]) - independent(state["z"])) > 1e-10:
+        if abs(pool.value(state["z"]) - float(pool.independent(state["z"])[2])) > 1e-10:
             raise ValueError("Initial backward objective and independent flow differ")
         state.update(calls=2, chosen=[])
         io.save_state(folder, state, identity)
@@ -83,11 +63,11 @@ def run(folder, config, rows, items, checkpoints, identity, *, initial, selectio
             io.save_state(folder, state, identity)
         if step == config.steps:
             break
-        value, gradient = vg(state["z"])
-        if abs(-float(value) - objective(state["z"])) > 1e-9:
+        value, gradient = pool.vg(state["z"])
+        if abs(-float(value) - pool.value(state["z"])) > 1e-9:
             raise ValueError("Backward actor objective and forward flow differ")
         adam.adam(state, gradient, config.learning_rate)
-        if not np.isfinite(objective(state["z"])):
+        if not np.isfinite(pool.value(state["z"])):
             raise ValueError("Candidate actor objective is nonfinite")
         state.update(step=step+1, calls=state["calls"]+3, gradients=state["gradients"]+1)
     if state["calls"] != 2 + 3 * config.steps or state["gradients"] != config.steps:

@@ -16,20 +16,22 @@ def functions(t, K):
         return feature_functions(t, worlds, policy.actions)
     import jax.numpy as j
     obs=t.observations(worlds);R=j.asarray(t.payoffs(worlds))
-    def tables(z,G,arm,continuation,terminal):
-        pi,first=policy.actions(z,arm,continuation,terminal,j)
+    def tables(z,G,arm,stop,choice):
+        p, stopping, continuation = policy.probabilities(z, arm, stop, j)
+        pi = j.concatenate((continuation[:, None] * p, stopping[:, None] * choice), axis=-1)
+        first = p[0]
         kernels=j.stack([G[:,i,obs[:,i],:].transpose(1,0,2) for i in range(3)],1)
         transition=j.einsum('mi,wimn->wmn',pi[:,:3],kernels)
         first=j.einsum('i,win->wn',first,kernels[:,:,0,:])
-        return pi,transition,first
-    def loss(z,G,arm,continuation,terminal,tau):
-        pi,T,first=tables(z,G,arm,continuation,terminal)
-        immediate=R@pi[:,3:].T-t.opportunity*pi[:,:3].sum(-1)[None,:]
+        return pi,transition,first,continuation
+    def loss(z,G,arm,stop,choice,tau):
+        pi,T,first,continuation=tables(z,G,arm,stop,choice)
+        immediate=R@pi[:,3:].T-t.opportunity*continuation[None,:]
         def step(V,_):return immediate+j.einsum('wmn,wn->wm',T,V),None
         V,_=jax.lax.scan(step,R@tau.T,None,length=t.T-1)
         return -j.mean(-t.opportunity+j.sum(first*V,-1))
-    def flow(z,G,arm,continuation,terminal,tau):
-        pi,T,rho=tables(z,G,arm,continuation,terminal)
+    def flow(z,G,arm,stop,choice,tau):
+        pi,T,rho,_=tables(z,G,arm,stop,choice)
         def step(carry,_):
             mass,reward,N=carry
             reward+=j.sum((mass@pi[:,3:])*R,-1)
@@ -42,7 +44,7 @@ def functions(t, K):
 
 
 def inputs(c, data):
-    return c.q, data["arm"], c.pi[:, :3].sum(axis=-1), c.pi[:, 3:], c.tau
+    return c.q, data["arm"], data["stop"], data["d"], data["tau"]
 
 
 class Pool:
