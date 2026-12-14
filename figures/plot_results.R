@@ -5,6 +5,10 @@ if (length(args) != 3 || !args[1] %in% c("sampling", "memory")) {
 }
 kind <- args[1]
 data <- read.csv(args[2], stringsAsFactors = FALSE)
+if (kind == "memory" && "method" %in% names(data)) {
+  data <- data[data$method == "closed_loop", ]
+}
+if (!nrow(data)) stop("No result cells in the input table")
 dir.create(args[3], recursive = TRUE, showWarnings = FALSE)
 capacities <- sort(unique(data[[if (kind == "sampling") "target_K" else "K"]]))
 
@@ -44,8 +48,8 @@ for (sd in sort(unique(data$sigma))) {
     limits <- if (length(finite)) range(finite) else c(0, 1)
     if (diff(limits) == 0) limits <- limits + c(-.01, .01)
     png(file.path(args[3], sprintf("%s_SD%s_%s.png", kind, sd, metric)),
-        width = if (kind == "sampling") 2100 else 1400, height = 750, res = 145)
-    par(mfrow = c(1, if (kind == "sampling") 3 else 2), mar = c(4.5, 5, 3, 1.5))
+        width = if (kind == "sampling") 2100 else 750, height = 750, res = 145)
+    par(mfrow = c(1, if (kind == "sampling") 3 else 1), mar = c(4.5, 5, 3, 1.5))
     if (kind == "sampling") {
       donors <- c(as.character(capacities), "U", "native")
       for (view in c("0", "1", "combined")) {
@@ -56,13 +60,9 @@ for (sd in sort(unique(data$sigma))) {
               "Training memory K", paste(label, if (view == "combined") "· Combined" else paste("· Fold", view)), limits)
       }
     } else {
-      for (method in c("replay", "closed_loop")) {
-        group <- table[table$method == method, ]
-        values <- matrix(NA_real_, length(capacities), length(capacities))
-        values[cbind(match(group$donor_K, capacities), match(group$K, capacities))] <- group[[column]]
-        panel(values, capacities, "Receiving memory K", "Donor sampling K",
-              paste(label, if (method == "replay") "· Replay" else "· Closed loop"), limits)
-      }
+      values <- matrix(NA_real_, length(capacities), length(capacities))
+      values[cbind(match(table$donor_K, capacities), match(table$K, capacities))] <- table[[column]]
+      panel(values, capacities, "Receiving memory K", "Donor sampling K", label, limits)
     }
     dev.off()
   }

@@ -1,4 +1,4 @@
-"""Training and episode-bank settings for frozen acquisition experiments."""
+"""Receiver optimization and independent evaluation settings."""
 
 import math
 
@@ -7,7 +7,6 @@ from model.config import CONFIGS
 
 DEFAULT_CONFIG = CONFIGS / "memory_only" / "matched.json"
 _DEFAULTS = io.read(DEFAULT_CONFIG)
-DEFAULT_TRAINING = _DEFAULTS["training"]
 DEFAULT_ROUTER = _DEFAULTS["router"]
 ROUTER_FAMILIES = {"quadratic": "Q", "lookup": "L"}
 
@@ -18,21 +17,22 @@ def receiver_family(router):
     return ROUTER_FAMILIES[router]
 
 
-def training_settings(overrides=None):
-    overrides = overrides or {}
-    defaults = DEFAULT_TRAINING
-    if set(overrides) - defaults.keys():
-        raise ValueError("Training settings must name replay or closed_loop")
-    settings = {}
-    for method, standard in defaults.items():
-        values = overrides.get(method, {})
-        if set(values) - standard.keys():
-            raise ValueError(f"Unknown {method} training settings: {sorted(set(values) - standard.keys())}")
-        settings[method] = dict(standard, **values)
-        for key, value in settings[method].items():
-            if type(standard[key]) is int:
-                if type(value) is not int or value < 1:
-                    raise ValueError(f"{method}.{key} must be a positive integer")
-            elif not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{method}.{key} must be positive and finite")
-    return settings
+def resolve_settings(recipe):
+    resolved = dict(recipe)
+    for section in ("training", "evaluation"):
+        defaults = _DEFAULTS[section]
+        supplied = recipe.get(section, {})
+        extra = supplied.keys() - defaults.keys()
+        if extra:
+            raise ValueError(f"Unknown {section} settings: {sorted(extra)}")
+        resolved[section] = dict(defaults, **supplied)
+    steps = resolved["training"]["steps"]
+    if type(steps) is not int or steps < 1:
+        raise ValueError("training.steps must be a positive integer")
+    rate = resolved["training"]["learning_rate"]
+    if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+        raise ValueError("training.learning_rate must be positive and finite")
+    for key, count in resolved["evaluation"].items():
+        if type(count) is not int or count < 2:
+            raise ValueError(f"evaluation.{key} must be an integer of at least 2")
+    return resolved

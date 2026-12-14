@@ -5,9 +5,8 @@ from pathlib import Path
 import time
 import numpy as np
 from model.io import read,write,sha
-from memory_only.training import fresh
 from model.io import restore, save_state
-from model.adam import adam
+from model.adam import adam, init
 from memory_only.closed_loop_schedule import POINTS
 from memory_only import closed_loop as model
 from memory_only import closed_loop_numerics as numerics
@@ -15,6 +14,18 @@ from memory_only import closed_loop_checkpoints as checkpoints
 
 STANDARD=6666
 CERT_POINTS=set([0,3334,6666,13332,26664,*range(1000,26665,1000)])
+
+
+
+def fresh(initial):
+    state = init(initial)
+    state.update(best=None, best_J=None, best_step=None, history=[], milestones={}, setup=False,
+                 attempted_calls=0, attempted_gradients=0, minimum_level=0, gradient_norms={}, update_norms={},
+                 numeric_restores=[], certificates=[], compile_gradient_calls=0, certified_steps=[],
+                 discarded_work_seconds=0.,
+                 integration_summary=dict(mesh_checks=0, max_row_TV=0., extra_G_integrals=0,
+                                          seconds=0., diagnostic_gradient_calls=0))
+    return state
 
 
 def anchor(folder,s,binding):
@@ -44,9 +55,7 @@ def run(folder, initial, sigma, family, frozen, target, identity, standard=STAND
     if (folder/'resume.json').exists():s=restore(folder,binding)
     else:
         if any(folder.iterdir()):raise ValueError('Unbound partial receiving fit; preserve for review')
-        s=fresh(initial);s.update(attempted_calls=0,attempted_gradients=0,minimum_level=0,gradient_norms={},update_norms={},numeric_restores=[],
-            integration_summary=dict(mesh_checks=0,max_row_TV=0.,extra_G_integrals=0,seconds=0.,diagnostic_gradient_calls=0),
-            certificates=[],compile_gradient_calls=0,certified_steps=[],discarded_work_seconds=0.)
+        s=fresh(initial)
         save_state(folder,s,binding)
     engine=numerics.Engine(sigma,family,frozen,s['minimum_level']) if engine is None else engine
     started=time.monotonic();wall=s['wall_seconds'];first_step=s['step'];compiled=False
@@ -134,9 +143,7 @@ def run(folder, initial, sigma, family, frozen, target, identity, standard=STAND
             level=engine.minimum_level
             if (folder/'certified.json').exists():s=recovered(folder,binding)
             elif s['step']==0:
-                s=fresh(initial);s.update(attempted_calls=physical,attempted_gradients=0,minimum_level=level,gradient_norms={},update_norms={},
-                    numeric_restores=[],integration_summary=dict(mesh_checks=0,max_row_TV=0.,extra_G_integrals=0,seconds=0.,diagnostic_gradient_calls=0),
-                    certificates=[],compile_gradient_calls=0,certified_steps=[],discarded_work_seconds=0.)
+                s=fresh(initial);s.update(attempted_calls=physical, minimum_level=level)
             else:raise numerics.NumericalFailure('No certified receiving optimizer anchor exists; fit is blocked')
             s.update(totals);s['attempted_calls']=physical;s['minimum_level']=level
             if (folder/'candidates.sqlite3').exists():

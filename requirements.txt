@@ -3,5 +3,3 @@ numpy==1.26.4
 scipy==1.14.1
 jax==0.4.26
 jaxlib==0.4.26
-optax==0.2.2
-chex==0.1.86

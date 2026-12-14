@@ -1,4 +1,4 @@
-"""Deterministic training-bank refresh and replay budget milestones."""
+"""Deterministic training-bank refresh for the full FSC."""
 import hashlib
 import numpy as np
 from model.environment import world_bank
@@ -61,6 +61,3 @@ def refresh_training_bank(state, oracle):
     state['training_banks'].append(entry)
     oracle.budget.record('training_bank_refresh', J, training_bank_generation=completed,
         worlds_sha256=digest, kind='incumbent_rebased')
-
-
-MILESTONES = (1, 2, 4)
