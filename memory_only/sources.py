@@ -64,7 +64,7 @@ def release_source(doc, actor, locked, lock_path):
     _, data, files = calibration.registered_asset(reference)
     first = policy.probabilities(weights, data["belief"][0])[0]
     binding = dict(
-        format=policy.METHOD, conditioning="time-conditioned", source=str(lock_path),
+        format=doc["method"], conditioning="time-conditioned", source=str(lock_path),
         source_sha256=io.sha(lock_path), registry_sha256=locked["registry_sha256"],
         checkpoint_sha256=chosen["weights_sha256"], checkpoint_update=selection["chosen"]["step"],
         reference_controller=reference["seed"], reference_files=files,
@@ -86,7 +86,7 @@ def resolve(slots, source_dir=None, registry=None, actor_lock=None):
 
     registry = io.input_path(registry or REGISTRY)
     lock = io.input_path(actor_lock or registry.with_name("actors.lock.json"))
-    doc, _ = design.catalog(registry)
+    doc, _ = design.catalog(registry, methods=(policy.METHOD, policy.NATIVE_CHOICE_METHOD))
     locked = fit.load_lock(lock, registry, doc)
     matched = {(a["sigma"], a["capacity"], a["fold"]): a for a in doc["actors"]}
     for row in slots:

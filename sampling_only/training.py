@@ -26,7 +26,7 @@ def functions(t):
         # Restore world order after batched products over the arm and reward groups.
         return jnp.take_along_axis(values.reshape(3, len(population), -1), inverse[..., None], axis=1)
 
-    def loss(z, G, belief, belief_time, choice, tau):
+    def loss(z, G, belief, belief_time, choice):
         ordinary, first = policy.actions(z, belief, belief_time, choice, jnp)
         router = G.transpose(1, 2, 0, 3)
 
@@ -37,11 +37,11 @@ def functions(t):
             immediate = pay @ actions[:, 3:].T - t.opportunity * sample.sum(-1)
             return immediate + continuation, None
 
-        value, _ = jax.lax.scan(jax.checkpoint(step), pay @ tau.T, ordinary, reverse=True)
+        value, _ = jax.lax.scan(jax.checkpoint(step), pay @ choice.T, ordinary, reverse=True)
         arrival = sum(first[arm] * G[0, arm, obs[:, arm], :] for arm in range(3))
         return t.opportunity - jnp.mean(jnp.sum(arrival * value, axis=-1))
 
-    def flow(z, G, belief, belief_time, choice, tau):
+    def flow(z, G, belief, belief_time, choice):
         ordinary, first = policy.actions(z, belief, belief_time, choice, jnp)
         router = G.transpose(1, 2, 0, 3)
         arrival = sum(first[arm] * G[0, arm, obs[:, arm], :] for arm in range(3))
@@ -57,14 +57,14 @@ def functions(t):
 
         initial = (arrival, jnp.zeros(len(population)), jnp.ones(len(population)))
         (mass, reward, count), _ = jax.lax.scan(step, initial, ordinary)
-        reward += jnp.sum((mass @ tau) * pay, axis=-1)
+        reward += jnp.sum((mass @ choice) * pay, axis=-1)
         return jnp.stack((reward.mean(), count.mean(), (reward - t.opportunity * count).mean()))
 
     return dict(vg=jax.jit(jax.value_and_grad(loss)), flow=jax.jit(flow))
 
 
 def inputs(controller, calibration):
-    return controller.q, calibration["belief"], calibration["belief_time"], calibration["d"], calibration["tau"]
+    return controller.q, calibration["belief"], calibration["belief_time"], calibration["choice"]
 
 
 class Pool:
@@ -106,7 +106,7 @@ class Pool:
 
         scores = []
         for controller, calibration in self.items:
-            ordinary, first = action_tables(calibration, weights)
-            flow = evaluation.forward(self.t, controller, worlds(), first=first, ordinary=ordinary)
+            candidate, ordinary, first = action_tables(controller, calibration, weights)
+            flow = evaluation.forward(self.t, candidate, worlds(), first=first, ordinary=ordinary)
             scores.append(float(flow["utility"].mean()))
         return float(np.mean(scores))

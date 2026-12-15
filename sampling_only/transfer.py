@@ -11,12 +11,14 @@ from sampling_only import calibration, policy
 METRICS = ("reward", "observations", "J")
 
 
-def action_tables(data, weights):
+def action_tables(controller, data, weights):
+    """Materialize time-dependent acquisition and the two analytical readouts."""
     policy.validate_weights(weights)
-    pi, first = policy.actions(weights, data["belief"], data["belief_time"], data["d"])
+    choice = data["choice"]
+    pi, first = policy.actions(weights, data["belief"], data["belief_time"], choice)
     if not np.isfinite(pi).all() or np.max(np.abs(pi.sum(axis=-1) - 1.)) > 1e-12:
         raise ValueError("Invalid joint sampling and stopping table")
-    return pi, first
+    return controller.replace(tau=choice), pi, first
 
 
 def evaluate_target(row, actor, selected, lock_hash, trials_count, output, resume):
@@ -26,7 +28,7 @@ def evaluate_target(row, actor, selected, lock_hash, trials_count, output, resum
     env = task(controller.sigma)
     if selected:
         weights = io.arrays(selected["weights"], sha256=selected["weights_sha256"])
-        ordinary, first = action_tables(data, weights)
+        controller, ordinary, first = action_tables(controller, data, weights)
     else:
         ordinary, first = None, action_table(env, controller, 0)[0, :3]
     population = evaluation.forward(env, controller, worlds(), first=first, ordinary=ordinary)
@@ -39,6 +41,7 @@ def evaluate_target(row, actor, selected, lock_hash, trials_count, output, resum
         check["passed"] = abs(check["mean"]) <= 5 * check["SE"] + 1e-4
     result = dict(
         method=policy.METHOD, lock_sha256=lock_hash, sigma=controller.sigma,
+        terminal_choice=policy.TERMINAL_RULE if selected else "native",
         actor=actor["index"] if actor else None, donor_K=actor["capacity"] if actor else "native",
         fold=actor["fold"] if actor else None, target=row["index"], test_K=controller.K, seed=row["seed"],
         test_seed=row["banks"]["test"], weight_sha256=selected["weights_sha256"] if selected else None,

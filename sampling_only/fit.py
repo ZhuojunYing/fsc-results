@@ -13,9 +13,9 @@ from sampling_only import calibration, policy, training, transfer
 def candidate_score(pool, weights, seeds, trials):
     utilities = []
     for (controller, data), seed in zip(pool.items, seeds, strict=True):
-        ordinary, first = transfer.action_tables(data, weights)
+        candidate, ordinary, first = transfer.action_tables(controller, data, weights)
         bank = evaluation.visit_bank(pool.t, trials, seed)
-        result = evaluation.conditional_trials(pool.t, controller, first, bank, ordinary=ordinary)
+        result = evaluation.conditional_trials(pool.t, candidate, first, bank, ordinary=ordinary)
         utilities.append(float(result["utility"].mean()))
     return float(np.mean(utilities))
 
@@ -91,7 +91,8 @@ def run_pool(doc, config, registry, actor, output, resume):
     io.write(folder / "resolved.json", dict(
         sampling=doc["config"], actor=actor, architecture=policy.SHAPES, method=policy.METHOD,
         task=dict(sigma=actor["sigma"], horizon=pool.t.T, cost=pool.t.opportunity),
-        optimizer="adam", namespace=doc["namespace"], inputs=identity["files"],
+        optimizer="adam", terminal_choice=policy.TERMINAL_RULE,
+        namespace=doc["namespace"], inputs=identity["files"],
     ))
     candidates, budgets = [], []
     for row in doc["starts"]:
@@ -149,7 +150,7 @@ def lock_actors(doc, config, registry, fits_dir, output):
 
 def load_lock(path, registry, doc):
     locked = io.read(path)
-    if (locked.get("method"), locked.get("registry_sha256")) != (policy.METHOD, io.sha(registry)):
+    if (locked.get("method"), locked.get("registry_sha256")) != (doc["method"], io.sha(registry)):
         raise ValueError("Actor lock belongs to a different study")
     if set(locked["selected"]) != {str(actor["index"]) for actor in doc["actors"]}:
         raise ValueError("Both folds must be completely locked before held-out evaluation")

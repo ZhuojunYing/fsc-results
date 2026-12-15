@@ -6,7 +6,10 @@ import numpy as np
 
 from model.environment import REWARDS, worlds
 
-METHOD = "time_conditioned_equivariant_mlp_8x8_he_z_v1"
+NATIVE_CHOICE_METHOD = "time_conditioned_equivariant_mlp_8x8_he_z_v1"
+METHOD = "time_conditioned_equivariant_mlp_8x8_he_option_d_z_v1"
+TERMINAL_RULE = "stationary_posterior_mean"
+BELIEF_TIE_EPS = 16 * np.finfo(np.float64).eps
 SHAPES = {
     "W_h1": (512, 8), "c_h1": (8,),
     "W_h2": (8, 8), "c_h2": (8,),
@@ -62,6 +65,18 @@ def probabilities(weights, belief, xp=np):
     stopping = xp.exp(-xp.logaddexp(0., -logit))
     continuation = xp.exp(-xp.logaddexp(0., logit))
     return sampling, stopping, continuation
+
+
+def analytical_choice(task, belief):
+    """Choose the arm with highest posterior mean under the stationary decoder."""
+    payoffs = task.payoffs(worlds())
+    means = belief @ payoffs
+    maximum = means.max(axis=-1, keepdims=True)
+    # Scale the tolerance by the payoff magnitude so it also covers cancellation at zero.
+    ties = maximum - means <= BELIEF_TIE_EPS * np.abs(payoffs).max()
+    choice = ties / ties.sum(axis=-1, keepdims=True)
+    np.testing.assert_allclose((choice * means).sum(axis=-1), maximum[:, 0], atol=1e-13, rtol=0)
+    return choice
 
 
 def actions(weights, belief, belief_time, choice, xp=np):

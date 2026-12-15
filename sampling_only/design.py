@@ -50,11 +50,13 @@ def bank_seeds(namespace, index):
     }
 
 
-def catalog(registry):
+def catalog(registry, *, methods=(METHOD,)):
     document = io.read(registry)
+    if document["method"] not in methods:
+        raise ValueError("Registry uses a different sampling protocol. Use a fresh --registry for Option D")
     config = SamplingConfig(**document["config"])
     expected = plan(config)
-    for key in ("method", "split", "actors", "starts", "transfers"):
+    for key in ("split", "actors", "starts", "transfers"):
         if document[key] != expected[key]:
             raise ValueError(f"Source registry differs from its configured design in {key}")
     if len(document["sources"]) != len(expected["sources"]):

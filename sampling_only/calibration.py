@@ -7,6 +7,7 @@ from model.environment import task
 from model.initialization import factor
 from model.routers import Controller, load_calibration
 from sampling_only.design import BASE_MILESTONES
+from sampling_only.policy import analytical_choice
 
 
 def beliefs(controller):
@@ -111,6 +112,7 @@ def registered_asset(row):
         if (belief.shape != shape or belief.dtype != np.float64 or not np.isfinite(belief).all()
                 or np.any(belief < 0.) or np.any(np.abs(belief.sum(-1) - 1.) > 1e-12)):
             raise ValueError(f"Expected normalized {key} over all 512 worlds with shape {shape}")
+    data["choice"] = analytical_choice(env, data["belief"])
     base = study.slot_path(row["base_dir"], row["sigma"], row["K"], row["seed"])
     files = {str(path): io.sha(path) for path in (receipt, base / "run.json", base / "selection.json")}
     files.update({str(source): digest, str(cache): metadata["calibration_sha256"]})

@@ -43,7 +43,9 @@ No trained inputs are required. Each fit writes its resolved configuration, opti
 
 ## Sampling-policy transfer
 
-The MLP takes the posterior over 512 worlds for the current memory label and observation count, scaled by 512. The required first observation uses the stationary belief at label zero. Two He-initialized 8-unit ReLU layers produce sampling and stopping logits. The shared network evaluates all six arm permutations and averages the restored arm logits and the stop logits before applying softmax and sigmoid. Calibration uses the selected quadratic FSC to integrate its frozen memory transitions, decode the joint beliefs, and retain its conditional ordinary choice and deadline policies.
+The MLP takes the posterior over 512 worlds for the current memory label and observation count, scaled by 512. The required first observation uses the stationary belief at label zero. Two He-initialized 8-unit ReLU layers produce sampling and stopping logits. The shared network evaluates all six arm permutations and averages the restored arm logits and the stop logits before applying softmax and sigmoid. Calibration integrates the frozen quadratic memory router and decodes the original FSC's joint beliefs.
+
+At an ordinary stop or the deadline, the Option D rule chooses the arm with the largest posterior mean reward, using the receiving FSC's stationary belief for its current memory label. The rule splits probability equally among ties. Sampling-only uses this rule for training, checkpoint selection, and transfer. The native full-FSC reference retains its learned choice policies.
 
 A capacity-specific actor trains on 15 controllers at one SD and capacity. A universal actor pools the training controllers across capacities at one SD. The complementary fold exchanges the training and held-out seeds. Each actor compares three independent optimization starts on its training controllers. The selected actor transfers zero-shot to held-out controllers across capacities.
 
@@ -60,7 +62,7 @@ python -m sampling_only.main train --K 16 --sigma 4 --n-train 15 --n-test 15
 | `--base-dir`, `--registry`, `--cache-dir` | Base fits, registered cohort, and calibration root | `runs/base`, `runs/sampling/sources.json`, `runs/calibrated` |
 | `--config`, `--workers` | Optional experiment JSON and CPUs for K64 calibration | Shipped experiment, 1 CPU |
 
-Training loads the registered quadratic checkpoints and prepares missing calibrations. Actor directories contain resolved settings, weights, and selection records. Use the sampling workflow's separate `calibrate`, `pool`, `lock`, `transfer`, and `summarize` commands for full-cohort runs.
+Training loads the registered quadratic checkpoints and prepares missing calibrations. Actor directories contain resolved settings, weights, and selection records. If you already have a registry for actors trained with the original FSC choice policies, use a new path such as `--registry runs/sampling_option_d/sources.json`. Existing calibrated kernels and beliefs can be reused. Use the sampling workflow's separate `calibrate`, `pool`, `lock`, `transfer`, and `summarize` commands for full-cohort runs.
 
 ## Memory-policy training
 
