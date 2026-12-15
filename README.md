@@ -60,7 +60,7 @@ python -m sampling_only.main train --K 16 --sigma 4 --n-train 15 --n-test 15
 | `--base-dir`, `--registry`, `--cache-dir` | Base fits, registered cohort, and calibration root | `runs/base`, `runs/sampling/sources.json`, `runs/calibrated` |
 | `--config`, `--workers` | Optional experiment JSON and CPUs for K64 calibration | Shipped experiment, 1 CPU |
 
-Training loads the registered quadratic checkpoints and prepares missing calibrations. Actor directories contain resolved settings, weights, and selection records. Use the [pooled workflow](docs/reproducibility.md#run-pooled-sampling-policy-transfer) to calibrate sources separately, lock the full cohort, evaluate held-out transfer, and aggregate results.
+Training loads the registered quadratic checkpoints and prepares missing calibrations. Actor directories contain resolved settings, weights, and selection records. Use the sampling workflow's separate `calibrate`, `pool`, `lock`, `transfer`, and `summarize` commands for full-cohort runs.
 
 ## Memory-policy training
 
@@ -81,8 +81,8 @@ python -m memory_only.main evaluate --method closed-loop --source-K 64 --receive
 | `--base-dir`, `--output-dir` | Base FSC root and memory study root | `runs/base`, `runs/memory` |
 | `--config`, `--calibration-dir` | Optional experiment JSON and reusable certified kernel directory | Shipped experiment, `runs/calibrated` when available |
 
-The donor and receiving reference use selected quadratic base checkpoints at the same SD and seed. Training resolves those checkpoints and prepares the required histories or arm table. The experiment saves prepared inputs, receiver states, and validation and test reports. See the [memory workflow](docs/reproducibility.md#run-the-matched-memory-experiment) for separate source preparation, independent test banks, and aggregation.
+The donor and receiving reference use selected quadratic base checkpoints at the same SD and seed. Training resolves those checkpoints and prepares the required histories or arm table. The experiment saves prepared inputs, receiver states, and validation and test reports. Use `python -m memory_only.main --help` for source preparation, evaluation, and aggregation commands.
 
 ## Reproducing results and figures
 
-The [reproducibility guide](docs/reproducibility.md) gives the full-cohort commands and describes the registered seed splits, checkpoints, and numerical checks. Machine-readable settings are in [configs/](configs/). Sampling tables go to `runs/sampling/summary` and memory tables go to `runs/memory/results`. The figure commands write PNGs to `figures/plots`.
+Machine-readable settings are in [configs/](configs/). Sampling tables go to `runs/sampling/summary` and memory tables go to `runs/memory/results`. The figure commands write PNGs to `figures/plots`.
