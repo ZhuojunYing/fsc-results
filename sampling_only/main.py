@@ -1,4 +1,4 @@
-"""Train and evaluate a pooled stationary MLP for sampling and stopping."""
+"""Train and evaluate a pooled time-conditioned equivariant sampling and stopping MLP."""
 
 import argparse
 from dataclasses import replace
@@ -114,7 +114,7 @@ def run_calibration(source, output, *, workers, kernel=None, certificate=None, r
     with output.with_name(output.name + ".lock").open("a") as mutex:
         fcntl.flock(mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not (ensure and (output / "calibration.json").is_file()):
-            folder = io.open_run(output, dict(inputs=inputs, calibration="stationary_belief_v1"),
+            folder = io.open_run(output, dict(inputs=inputs, calibration="time_conditioned_belief_v1"),
                                  resume or (ensure and (output / "run.json").is_file()))
             calibration.calibrate(source, folder, workers=workers, kernel_path=kernel, certificate_path=certificate)
     return dict(calibration=str(output / "calibration.npz"), receipt=str(output / "calibration.json"))

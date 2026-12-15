@@ -4,7 +4,7 @@
 
 We study how memory capacity shapes information acquisition in a noisy three-arm bandit. Arm rewards are fixed within an episode and observed with independent Gaussian noise. A finite-state controller (FSC) uses one of `K` memory labels to choose an arm to sample, update its memory, decide when to stop, and make a terminal choice. Utility is normalized reward minus the cost of every observation, including the required first observation.
 
-The full FSC learns all four policies. Sampling-policy transfer asks whether acquisition learned on one set of FSCs generalizes to held-out memory systems. Memory-policy training asks how a receiver adapts its memory, stopping, and choice when acquisition is fixed.
+The full FSC learns all four policies. Sampling-policy transfer asks whether acquisition learned on one set of FSCs generalizes to held-out memory systems. Memory-policy training asks how a receiver adapts its memory, stopping, and choice under a frozen belief-to-arm policy.
 
 ## Installation
 
@@ -43,7 +43,7 @@ No trained inputs are required. Each fit writes its resolved configuration, opti
 
 ## Sampling-policy transfer
 
-The MLP takes the stationary posterior over 512 worlds for each memory label, scaled by 512. Two 8-unit ReLU layers feed a three-arm softmax and a scalar stopping sigmoid. Calibration uses the selected quadratic FSC to integrate its frozen memory transitions, decode the stationary belief, and retain conditional terminal-choice and deadline policies.
+The MLP takes the posterior over 512 worlds for the current memory label and observation count, scaled by 512. The required first observation uses the stationary belief at label zero. Two He-initialized 8-unit ReLU layers produce sampling and stopping logits. The shared network evaluates all six arm permutations and averages the restored arm logits and the stop logits before applying softmax and sigmoid. Calibration uses the selected quadratic FSC to integrate its frozen memory transitions, decode the joint beliefs, and retain its conditional ordinary choice and deadline policies.
 
 A capacity-specific actor trains on 15 controllers at one SD and capacity. A universal actor pools the training controllers across capacities at one SD. The complementary fold exchanges the training and held-out seeds. Each actor compares three independent optimization starts on its training controllers. The selected actor transfers zero-shot to held-out controllers across capacities.
 
@@ -64,24 +64,31 @@ Training loads the registered quadratic checkpoints and prepares missing calibra
 
 ## Memory-policy training
 
-The receiver learns memory, stopping, ordinary choice, and deadline choice under a fixed sampling policy. At each step its current memory label indexes the frozen sampling table, which is derived from the donor and a quadratic reference at the receiver capacity. The default quadratic router takes continuous observations. The optional lookup router uses 16 observation bins.
+The receiver learns its memory updates, stopping, ordinary choice, and deadline choice. A frozen sampling-only MLP maps the receiver's current belief to an arm distribution. At every Adam update, the forward calculation rebuilds the 512-world belief for each memory label and observation count from the receiver's current surviving population. Gradients pass through the belief and the MLP input into the receiver. The mandatory first action uses the source actor's first-action probabilities on the first registered training controller. Evaluation uses the fitted time-by-label table and fresh continuous Gaussian observations.
+
+Use exported Option D source bundles, or bind the selected actors from a release sampling-only registry and its actor lock. The archived Option D actors were trained on stationary beliefs. The release sampling-only actors train on time-conditioned beliefs. Both supply the same equivariant belief-to-arm architecture.
 
 ~~~bash
-python -m memory_only.main train --source-K 64 --receiver-K 4 --sigma 4 --seed 1
-python -m memory_only.main evaluate --source-K 64 --receiver-K 4 --sigma 4 --seed 1
+python -m memory_only.main train --router lookup --source-dir /path/to/source_bundles \
+  --source-K 16 --receiver-K 64 --sigma 6 --seed 1
+python -m memory_only.main evaluate --source-K 16 --receiver-K 64 --sigma 6 --seed 1
 ~~~
+
+For a local sampling-only cohort, use `--registry runs/sampling/sources.json --actor-lock runs/sampling/actors.lock.json` in place of `--source-dir`. The study binds one training-selected actor per SD and source capacity from fold 0. Source weights and first-action probabilities are saved at registration, so receiver workers need only the registered memory study.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--router` | Receiver memory router for a new study | `quadratic` |
-| `--source-K`, `--receiver-K` | Donor and receiver memory labels | Required |
-| `--sigma`, `--seed` | Shared observation SD and matched base seed | 4, 1 |
+| `--router` | Receiver memory router | `quadratic` |
+| `--source-K`, `--receiver-K` | Source and receiver capacities | Required when selecting by capacity |
+| `--sigma`, `--seed` | Observation SD and receiver initialization seed | 4, 1 |
+| `--source-fold` | Sampling-only actor's training fold | 0 |
 | `--budget`, `--learning-rate` | Adam updates and step size | 6,666 and .03 |
-| `--base-dir`, `--output-dir` | Base FSC root and memory study root | `runs/base`, `runs/memory` |
-| `--config`, `--calibration-dir` | Optional experiment JSON and reusable certified kernel directory | Shipped experiment, `runs/calibrated` when available |
+| `--config`, `--output-dir` | Experiment settings and registered study root | Shipped experiment, `runs/memory_dynamic` |
 
-The donor and receiving reference use selected quadratic base checkpoints at the same SD and seed. Training resolves those checkpoints and prepares the frozen sampling table. The experiment saves prepared inputs, receiver states, and validation and test reports. To run the lookup variant, add `--router lookup` and use a separate `--output-dir`. Use `python -m memory_only.main --help` for source preparation, evaluation, and aggregation commands.
+The SD6 dynamic-belief runs use `--router lookup`, with 16 Gaussian observation bins and analytic bin probabilities. The quadratic receiver uses GH128 for training and adaptive Gaussian integration for continuous evaluation. Both evaluate the final update and compare a separate fixed-table DP with the population calculation before scoring the simulation. Each evaluation reports normalized reward, observation count, and utility.
+
+Use `plan` and `register` for a crossed grid, `fit --index` and `evaluate --index` to distribute independent jobs, and `collect` to aggregate results. Add `--resume` to continue a receiver's saved Adam state. Receiver seeds control initialization independently of the source actor's training fold.
 
 ## Reproducing results and figures
 
-Machine-readable settings are in [configs/](configs/). Sampling tables go to `runs/sampling/summary` and memory tables go to `runs/memory/results`. The figure commands write PNGs to `figures/plots`.
+Machine-readable settings are in [configs/](configs/). Sampling tables go to `runs/sampling/summary` and memory tables go to `runs/memory_dynamic/results`. The figure commands write PNGs to `figures/plots`.

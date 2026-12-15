@@ -11,12 +11,12 @@ from sampling_only import calibration, policy
 METRICS = ("reward", "observations", "J")
 
 
-def materialize(controller, data, weights):
+def action_tables(data, weights):
     policy.validate_weights(weights)
-    pi, first = policy.actions(weights, data["belief"], data["d"])
+    pi, first = policy.actions(weights, data["belief"], data["belief_time"], data["d"])
     if not np.isfinite(pi).all() or np.max(np.abs(pi.sum(axis=-1) - 1.)) > 1e-12:
         raise ValueError("Invalid joint sampling and stopping table")
-    return controller.replace(pi=pi), first
+    return pi, first
 
 
 def evaluate_target(row, actor, selected, lock_hash, trials_count, output, resume):
@@ -26,14 +26,14 @@ def evaluate_target(row, actor, selected, lock_hash, trials_count, output, resum
     env = task(controller.sigma)
     if selected:
         weights = io.arrays(selected["weights"], sha256=selected["weights_sha256"])
-        candidate, first = materialize(controller, data, weights)
+        ordinary, first = action_tables(data, weights)
     else:
-        candidate, first = controller, action_table(env, controller, 0)[0, :3]
-    population = evaluation.forward(env, candidate, worlds(), first=first)
+        ordinary, first = None, action_table(env, controller, 0)[0, :3]
+    population = evaluation.forward(env, controller, worlds(), first=first, ordinary=ordinary)
     fields = ("reward", "observations", "utility")
     bank = evaluation.visit_bank(env, trials_count, row["banks"]["test"])
-    trials = evaluation.conditional_trials(env, candidate, first, bank)
-    expected = evaluation.forward(env, candidate, bank["worlds"], first=first)
+    trials = evaluation.conditional_trials(env, controller, first, bank, ordinary=ordinary)
+    expected = evaluation.forward(env, controller, bank["worlds"], first=first, ordinary=ordinary)
     checks = {key: stats(trials[key] - expected[key]) for key in trials}
     for check in checks.values():
         check["passed"] = abs(check["mean"]) <= 5 * check["SE"] + 1e-4

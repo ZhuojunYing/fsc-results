@@ -1,4 +1,4 @@
-"""Stationary joint beliefs under the original FSC's adaptive transition kernel."""
+"""Decode stationary and time-conditioned beliefs under the original FSC."""
 
 import numpy as np
 
@@ -7,6 +7,16 @@ from model.environment import task
 from model.initialization import factor
 from model.routers import Controller, load_calibration
 from sampling_only.design import BASE_MILESTONES
+
+
+def beliefs(controller):
+    env = task(controller.sigma)
+    occupied = occupancy.evaluate(env, controller)
+    uniform = 1. / occupied["b_ord"].shape[-1]
+    pooled = np.where(occupied["ordinary_defined"][:, None], occupied["b_ord"], uniform)
+    supported = occupied["stage_defined"][1:env.T]
+    timed = np.where(supported[..., None], occupied["b_stage"][1:env.T], uniform)
+    return pooled, timed
 
 
 def load_controller(path):
@@ -65,11 +75,10 @@ def calibrate(source_path, folder, *, workers=1, kernel_path=None, certificate_p
         raise ValueError("Certified kernel has a different controller geometry")
 
     original = controller.replace(q_override=kernel)
-    occupied = occupancy.evaluate(task(original.sigma), original)
-    belief = occupied["b_ord"].copy()
-    belief[~occupied["ordinary_defined"]] = 1. / belief.shape[1]
+    belief, belief_time = beliefs(original)
     path = folder / "calibration.npz"
-    io.save_arrays(path, G=kernel, belief=belief, d=factor(original.pi)[2], tau=original.tau)
+    io.save_arrays(path, G=kernel, belief=belief, belief_time=belief_time,
+                   d=factor(original.pi)[2], tau=original.tau)
     report = dict(status="passed", source_sha256=source_digest, calibration_sha256=io.sha(path),
                   kernel_digest=io.sha_array(kernel), sigma=original.sigma, K=original.K, certificate=certificate)
     io.write(path.with_suffix(".json"), report)
@@ -88,13 +97,21 @@ def registered_asset(row):
     if data["G"].shape != controller.q.shape:
         raise ValueError("Wrong calibrated kernel dimensions")
     integration.valid_rows(data["G"])
-    belief = data["belief"]
-    if (belief.shape != (controller.K, 512) or not np.isfinite(belief).all() or np.any(belief < 0.)
-            or np.max(np.abs(belief.sum(-1) - 1.)) > 1e-12):
-        raise ValueError("Expected normalized stationary beliefs over all 512 worlds")
     if not np.array_equal(data["d"], factor(controller.pi)[2]) or not np.array_equal(data["tau"], controller.tau):
         raise ValueError("Calibrated choice policies differ from the selected source")
+    controller = controller.replace(q_override=data["G"])
+    if "belief_time" not in data:
+        # Reuse older certified transition kernels to reconstruct the time decoder.
+        pooled, data["belief_time"] = beliefs(controller)
+        np.testing.assert_allclose(data["belief"], pooled, atol=1e-12, rtol=1e-12)
+    env = task(controller.sigma)
+    shapes = {"belief": (controller.K, 512), "belief_time": (env.T - 1, controller.K, 512)}
+    for key, shape in shapes.items():
+        belief = data[key]
+        if (belief.shape != shape or belief.dtype != np.float64 or not np.isfinite(belief).all()
+                or np.any(belief < 0.) or np.any(np.abs(belief.sum(-1) - 1.) > 1e-12)):
+            raise ValueError(f"Expected normalized {key} over all 512 worlds with shape {shape}")
     base = study.slot_path(row["base_dir"], row["sigma"], row["K"], row["seed"])
     files = {str(path): io.sha(path) for path in (receipt, base / "run.json", base / "selection.json")}
     files.update({str(source): digest, str(cache): metadata["calibration_sha256"]})
-    return controller.replace(q_override=data["G"]), data, files
+    return controller, data, files

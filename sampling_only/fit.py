@@ -13,9 +13,9 @@ from sampling_only import calibration, policy, training, transfer
 def candidate_score(pool, weights, seeds, trials):
     utilities = []
     for (controller, data), seed in zip(pool.items, seeds, strict=True):
-        candidate, first = transfer.materialize(controller, data, weights)
+        ordinary, first = transfer.action_tables(data, weights)
         bank = evaluation.visit_bank(pool.t, trials, seed)
-        result = evaluation.conditional_trials(pool.t, candidate, first, bank)
+        result = evaluation.conditional_trials(pool.t, controller, first, bank, ordinary=ordinary)
         utilities.append(float(result["utility"].mean()))
     return float(np.mean(utilities))
 

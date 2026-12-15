@@ -37,18 +37,23 @@ def advance(rho,G,sampling,ids,mask):
     return out
 
 
-def forward(t,c,first,worlds,*,joint=False,**unused):
+def forward(t,c,first,worlds,*,joint=False,ordinary=None,**unused):
     worlds=np.asarray(worlds);unique,inverse=np.unique(worlds,axis=0,return_inverse=True)
     obs=t.observations(unique);pay=t.payoffs(unique);ids,mask=groups(obs);G=np.asarray(c.q)
     if G.shape!=(c.K,3,8,c.K) or not np.isfinite(G).all() or np.any(G<0) or np.max(abs(G.sum(-1)-1))>1e-10:raise ValueError('Invalid grouped integrated router')
-    for label,prob,shape in (('ordinary',c.pi,(c.K,6)),('deadline',c.tau,(c.K,3)),('first',np.asarray(first),(3,))):
-        if np.shape(prob)!=shape or not np.isfinite(prob).all() or np.any(prob<0) or np.max(abs(np.sum(prob,axis=-1)-1))>1e-10:raise ValueError('Invalid '+label+' policy')
+    if ordinary is None:
+        ordinary = np.broadcast_to(c.pi, (t.T-1, c.K, 6))
+    for label,prob,shape in (('ordinary',ordinary,(t.T-1,c.K,6)),('deadline',c.tau,(c.K,3)),('first',np.asarray(first),(3,))):
+        if np.shape(prob)!=shape or not np.isfinite(prob).all() or np.any(prob<0) or np.any(abs(np.sum(prob,axis=-1)-1)>1e-10):raise ValueError('Invalid '+label+' policy')
     rho=sum(first[a]*G[0,a,obs[:,a],:] for a in range(3))
     reward=np.zeros(len(unique));N=np.ones(len(unique));pmf=np.zeros((len(unique),t.T+1));D=[]
     for depth in range(1,t.T+1):
-        D.append(rho.copy());head=c.tau if depth==t.T else c.pi[:,3:]
+        D.append(rho.copy());head=c.tau if depth==t.T else ordinary[depth-1,:,3:]
         terminal=rho@head;reward+=(terminal*pay).sum(-1);pmf[:,depth]=terminal.sum(-1)
-        if depth<t.T:N+=rho@c.pi[:,:3].sum(-1);rho=advance(rho,G,c.pi[:,:3],ids,mask)
+        if depth<t.T:
+            sampling = ordinary[depth-1, :, :3]
+            N += rho @ sampling.sum(-1)
+            rho = advance(rho, G, sampling, ids, mask)
     if np.max(abs(pmf.sum(1)-1))>1e-10:raise ValueError('Grouped termination mass differs')
     reward=reward[inverse];N=N[inverse];utility=reward-t.opportunity*N
     counts=np.bincount(inverse,minlength=len(unique));weights=counts/len(worlds)

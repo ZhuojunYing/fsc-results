@@ -1,252 +1,218 @@
-"""Fit receiving memory under frozen, receiver-state-dependent sampling."""
+"""Register, fit, and evaluate crossed source and receiver capacities."""
 
+from contextlib import contextmanager
+import fcntl
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from memory_only import arm_tables, closed_loop, closed_loop_evaluation, closed_loop_numerics
-from memory_only import closed_loop_training, sources, timed_evaluation
-from memory_only.config import DEFAULT_ROUTER, receiver_family, resolve_settings
-from model import frozen, io, lookup, physical, receiver_initial, study
+from memory_only import closed_loop, closed_loop_evaluation, closed_loop_numerics
+from memory_only import closed_loop_training, dynamic_beliefs, sources, timed_evaluation
+from memory_only.closed_loop_training import METRICS
+from memory_only.config import receiver_family
+from model import io, lookup, receiver_initial, study
 from model.diagnostics import stats
-from model.routers import load_calibration
-
-METRICS = ("reward", "N", "J")
-EVALUATION_SEED_ROLES = {"validation": 2, "test": 3}
 
 
-def plan(seeds, sigmas=study.SIGMAS, capacities=study.CAPACITIES):
+def plan(recipe):
+    seeds = recipe["seeds"]
     if not seeds or list(seeds) != sorted(set(seeds)) or any(type(seed) is not int or seed < 1 for seed in seeds):
         raise ValueError("Provide an increasing list of distinct positive receiver seeds")
+    sigmas = recipe.get("sigmas", list(study.SIGMAS))
+    capacities = recipe.get("capacities", list(study.CAPACITIES))
     for name, values, allowed in (("sigmas", sigmas, study.SIGMAS), ("capacities", capacities, study.CAPACITIES)):
         if not values or list(values) != [value for value in allowed if value in values]:
-            raise ValueError(f"Choose ordered, distinct {name} from {allowed}")
-    slots = study.source_slots(seeds, sigmas=sigmas, capacities=capacities)
-    indices = {(row["sigma"], row["K"], row["seed"]): row["index"] for row in slots}
-    rows = []
-    for donor in slots:
-        sigma, seed = donor["sigma"], donor["seed"]
+            raise ValueError(f"Choose ordered and distinct {name} from {allowed}")
+    slots = [dict(index=index, sigma=sd, K=K, fold=recipe["source_fold"])
+             for index, (sd, K) in enumerate((sd, K) for sd in sigmas for K in capacities)]
+    fits = []
+    for source in slots:
         for K in capacities:
-            rows.append(dict(index=len(rows), sigma=sigma, K=K, seed=seed, donor_K=donor["K"],
-                             source=donor["index"], reference=indices[sigma, K, seed]))
-    return dict(sources=slots, fits=rows)
+            for seed in seeds:
+                fits.append(dict(index=len(fits), sigma=source["sigma"], K=K, seed=seed,
+                                 donor_K=source["K"], source=source["index"]))
+    return dict(sources=slots, fits=fits)
 
 
-def configured_plan(recipe):
-    return plan(recipe["seeds"], recipe.get("sigmas", study.SIGMAS),
-                recipe.get("capacities", study.CAPACITIES))
-
-
-def register(recipe, base_dir, output):
-    router = recipe.get("router", DEFAULT_ROUTER)
-    receiver_family(router)
-    recipe = resolve_settings(dict(recipe, router=router))
-    q = dict(configured_plan(recipe), **recipe, base_dir=str(Path(base_dir).resolve()))
-    output.mkdir(parents=True, exist_ok=False)
-    io.write(output/"experiment.json", q)
-    io.write(output/"registration.json", {"sha256": io.sha(output/"experiment.json")})
-    return dict(output=str(output), router=router, sources=len(q["sources"]), fits=len(q["fits"]))
+def register(recipe, root, *, source_dir=None, registry=None, actor_lock=None, required=None):
+    if root.exists():
+        raise ValueError(f"Study already exists at {root}")
+    grid = plan(recipe)
+    bound = list(sources.resolve(grid["sources"], source_dir, registry, actor_lock))
+    available = {row["index"] for row, _, _ in bound}
+    if not available:
+        raise ValueError("No compatible sampling locks found. Supply --source-dir or a sampling-only --registry and --actor-lock")
+    if required is not None and required["source"] not in available:
+        raise ValueError("The selected source capacity has no compatible sampling lock")
+    if len({binding["conditioning"] for _, _, binding in bound}) != 1:
+        raise ValueError("Use the same source training conditioning throughout a study")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    source_assets = {}
+    missing = [row for row in grid["sources"] if row["index"] not in available]
+    with TemporaryDirectory(dir=root.parent, prefix=f".{root.name}-") as temp:
+        staging = Path(temp) / "study"
+        (staging / "sources").mkdir(parents=True)
+        for row, values, binding in bound:
+            relative = f"sources/actor_{row['index']}.npz"
+            path = staging / relative
+            io.save_arrays(path, **values)
+            source_assets[str(row["index"])] = dict(row, **binding, file=relative, sha256=io.sha(path))
+        q = dict(method=dynamic_beliefs.METHOD, **grid, **recipe,
+                 source_assets=source_assets, missing_sources=missing)
+        io.write(staging / "experiment.json", q)
+        io.write(staging / "registration.json", {"sha256": io.sha(staging / "experiment.json")})
+        staging.rename(root)
+    return dict(output=str(root), router=recipe["router"], sources=len(available), fits=len(grid["fits"]),
+                available_fits=sum(row["source"] in available for row in grid["fits"]), missing_sources=missing)
 
 
 def load(root):
     registration = io.read(io.input_path(root / "registration.json"))
     q = io.read(root / "experiment.json", sha256=registration["sha256"])
-    q.setdefault("router", "lookup")
-    receiver_family(q["router"])
-    grid = configured_plan(q)
-    legacy = q.get("fits") and "method" in q["fits"][0]
-    if legacy:
-        # Preserve fit indices and checkpoint identities from mixed-method registrations.
-        grid["fits"] = [dict(row, index=2 * row["index"] + 1, method="closed_loop")
-                        for row in grid["fits"]]
-        q["fits"] = [row for row in q["fits"] if row.get("method") == "closed_loop"]
-        old_settings = q.get("training", {})
-        q["training"] = old_settings.get("closed_loop", {})
-        evaluation = old_settings.get("replay", {})
-        q["evaluation"] = {new: evaluation[old] for new, old in
-                           (("validation_trials", "selection_trials"), ("test_trials", "test_trials"))
-                           if old in evaluation}
-    if any(q[key] != expected for key, expected in grid.items()):
+    if q.get("method") != dynamic_beliefs.METHOD:
+        raise ValueError("Choose a fresh output directory for a dynamic-belief study")
+    if any(q[key] != values for key, values in plan(q).items()):
         raise ValueError("The registered grid differs from the configured capacities and seeds")
-    return resolve_settings(q)
+    return q
 
 
-def seeds(q, index, role):
-    return np.random.SeedSequence(
-        [q["namespace"], index, EVALUATION_SEED_ROLES[role], 216641205]
-    ).generate_state(2).tolist()
+@contextmanager
+def fit_lock(root, index):
+    folder = root / "fits"
+    folder.mkdir(exist_ok=True)
+    with (folder / f"{index}.lock").open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield folder / str(index)
 
 
-def input_arrays(folder, name):
-    path = folder/f"{name}.npz"
-    receipt = io.read(io.input_path(path.with_suffix(".json")))
-    return io.arrays(path, sha256=receipt["sha256"]), receipt
-
-
-def save_arrays(folder, name, values, info):
-    path = folder/f"{name}.npz"
-    io.save_arrays(path, **values)
-    io.write(path.with_suffix(".json"), dict(info, sha256=io.sha(path)))
-
-
-def basis(donor, G):
-    c = physical.Source(donor.z["parameters"], donor.p, donor.stop, donor.pi[:, :3].sum(-1),
-                        donor.d, donor.tau, donor.sigma, G, {})
-    ordinary = physical.stationary_tables(c)
-    native = physical.population(c, ordinary, forward=True, keep_occupancy=True)
-    joint = native["D"][1:30]
-    mass = joint.sum(-2)
-    belief = np.divide(joint.swapaxes(-1, -2), mass[..., None],
-                       out=np.zeros_like(joint.swapaxes(-1, -2)), where=mass[..., None] > 0)
-    belief = np.where(mass[..., None] > physical.THRESHOLD, belief, 1/len(physical.WORLDS))
-    forced = dict(ordinary, s=np.zeros_like(ordinary["s"]), cont=np.ones_like(ordinary["cont"]))
-    donor_given_world = physical.population(c, forced, forward=True, keep_occupancy=True)["D"][1:30]
-    donor_given_world *= len(physical.WORLDS)
-    np.testing.assert_allclose(donor_given_world.sum(-1), 1., atol=1e-12, rtol=0)
-    return dict(belief=belief, donor_given_world=donor_given_world, p=donor.p,
-                first=donor.p[0], reference_mass=mass)
-
-
-def source_folder(root, index):
-    return root/"sources"/str(index)
-
-
-def fit_folder(root, index):
-    return root/"fits"/str(index)
-
-
-def prepare_source(root, q, row, workers, calibration_dir=None, *, initialize=True):
-    folder = source_folder(root, row["index"])
-    folder.mkdir(parents=True, exist_ok=True)
-    source, digest = study.selected_base(q["base_dir"], row, quadratic_bandit=True)
-    marker = folder/"source.json"
-    identity = dict(row, sha256=digest)
-    if marker.exists() and io.read(marker) != identity:
-        raise ValueError("Selected source changed after memory preparation")
-    if not marker.exists():
-        io.write(marker, identity)
-    if not (folder/"basis.json").exists():
-        donor = sources.quadratic_source(source, row["sigma"])
-        if calibration_dir:
-            slot = study.slot_path(calibration_dir, row["sigma"], row["K"], row["seed"])
-            array = slot / "calibration.npz"
-            data, receipt = load_calibration(array, array.with_suffix(".json"), digest)
-            G = data["G"]
-            certificate = receipt["certificate"]
-        else:
-            def score(values):
-                c = physical.Source(donor.z["parameters"], donor.p, donor.stop,
-                                    donor.pi[:, :3].sum(-1), donor.d, donor.tau, donor.sigma, values, {})
-                return physical.population(c, physical.stationary_tables(c))
-            G, certificate = frozen.integrate(donor.z["parameters"], row["sigma"],
-                                              folder/"integration", score, workers)
-        save_arrays(folder, "basis", basis(donor, G), dict(identity=identity, kernel=certificate))
-    if initialize and not (folder/"initial.json").exists():
-        router = q.get("router", "lookup")
-        if router == "quadratic":
-            init = receiver_initial.coordinates(row["K"], row["sigma"], row["seed"])
-        else:
-            init = lookup.initial(row["sigma"], row["K"], row["seed"], receiver=True)
-        save_arrays(folder, "initial", init, dict(identity=identity, router=router))
-    return identity
-
-
-def arm_table(root, row):
-    donor, donor_receipt = input_arrays(source_folder(root, row["source"]), "basis")
-    reference, reference_receipt = input_arrays(source_folder(root, row["reference"]), "basis")
-    table = arm_tables.sampling_table(donor["p"], donor["first"], reference["belief"],
-                                      donor["donor_given_world"], same_controller=row["source"] == row["reference"])
-    return table, dict(donor=donor_receipt["sha256"], reference=reference_receipt["sha256"])
+def asset(q, row):
+    try:
+        return q["source_assets"][str(row["source"])]
+    except KeyError as exc:
+        raise ValueError(f"No compatible locked actor for SD{row['sigma']:g} K{row['donor_K']}") from exc
 
 
 def fit(root, q, row, resume):
-    folder = fit_folder(root, row["index"])
-    init, receipt = input_arrays(source_folder(root, row["reference"]), "initial")
-    router = q.get("router", "lookup")
-    family = receiver_family(router)
-    closed_loop.validate(init, family, row["K"])
-    identity = dict(row=row, initial=receipt["sha256"], recipe=io.sha(root/"experiment.json"))
-    sd = row["sigma"]
-    table, table_source = arm_table(root, row)
-    identity.update(arm_table=table.hashes(), table_source=table_source)
-    folder = io.open_run(folder, identity, resume)
-    geometry = {"bins": 16} if family == "L" else {"degree": 2}
-    settings = q["training"]
-    io.write(folder/"resolved.json", dict(
-        row=row, router=router, namespace=q["namespace"], task=dict(horizon=30, cost=.01, **geometry),
-        optimizer="adam", training=settings, evaluation=q["evaluation"],
-        integration=closed_loop_numerics.integration_version(family), inputs=identity,
-    ))
-    steps = settings["steps"]
-    done = closed_loop_training.run(folder/"state", init, sd, family, table, steps, identity,
-                                    standard=steps, learning_rate=settings["learning_rate"])
-    if not done:
-        return dict(status="paused", index=row["index"])
-    checkpoint = folder/"state"/"selected_1.npz"
-    milestone = io.read(folder/"state"/"milestones.json")["1"]
-    report = dict(status="complete", row=row, selected=str(checkpoint.relative_to(folder)),
-                  sha256=io.sha(checkpoint), updates=milestone["updates"])
-    io.write(folder/"selection.json", report)
+    source = asset(q, row)
+    weights, first = sources.load(root, source)
+    sd, K, seed = row["sigma"], row["K"], row["seed"]
+    family = receiver_family(q["router"])
+    initial = (lookup.initial(sd, K, seed, receiver=True) if family == "L"
+               else receiver_initial.coordinates(K, sd, seed))
+    closed_loop.validate(initial, family, K)
+    identity = dict(method=q["method"], row=row, source_sha256=source["sha256"],
+                    initial_sha256=io.digest_arrays(initial), recipe_sha256=io.sha(root / "experiment.json"))
+    with fit_lock(root, row["index"]) as path:
+        folder = io.open_run(path, identity, resume)
+        selection = folder / "selection.json"
+        if selection.is_file():
+            report = io.read(selection)
+            io.verify({folder / report["checkpoint"]: report["checkpoint_sha256"],
+                       folder / "final_tables.npz": report["tables_sha256"]})
+            return report
+        kernel = dynamic_beliefs.kernels(sd, family, weights, first)
+        steps, rate = q["training"]["steps"], q["training"]["learning_rate"]
+        result = closed_loop_training.run(folder, initial, kernel, identity, steps, rate)
+        if result is None:
+            return dict(status="paused", index=row["index"], **io.read(folder / "progress.json"))
+        checkpoint = folder / f"update_{steps:04d}.npz"
+        report = dict(status="complete", row=row, source_sha256=source["sha256"],
+                      checkpoint=checkpoint.name, checkpoint_sha256=io.sha(checkpoint),
+                      tables_sha256=io.sha(folder / "final_tables.npz"), updates=steps, population=result)
+        io.write(selection, report)
     return report
 
 
-def evaluate(root, q, row, split):
-    folder = fit_folder(root, row["index"])
-    selection = io.read(io.input_path(folder/"selection.json"))
-    if selection["row"] != row:
-        raise ValueError("Receiver checkpoint identity changed")
-    checkpoint = folder/selection["selected"]
-    io.verify_hash(checkpoint, selection["sha256"])
-    if split == "test":
-        audit = io.read(io.input_path(folder/"validation.json"))
-        if audit["weights_sha256"] != selection["sha256"]:
-            raise ValueError("Test requires a validation report for these selected weights")
+def test_seed(q, row, split):
+    values = [q["namespace"], int(row["sigma"]), row["K"], row["seed"]]
+    if split == "validation":
+        values.append(2)
+    return np.random.SeedSequence(values).generate_state(2).tolist()
+
+
+def evaluate(root, q, row, split, workers=1):
+    source = asset(q, row)
+    weights, first = sources.load(root, source)
     sd = row["sigma"]
-    family = receiver_family(q.get("router", "lookup"))
-    table, _ = arm_table(root, row)
-    z = closed_loop.load(checkpoint, family)
-    engine = closed_loop_numerics.Engine(sd, family, table)
-    population, receiver, certificate = engine.evaluate(z, folder/"continuous_kernel")
-    sampled = closed_loop_evaluation.bank(q["evaluation"][f"{split}_trials"], receiver, table,
-                                         *seeds(q, row["source"], split))
-    expected = closed_loop.population(receiver, table, forward=True)
-    try:
-        checks = timed_evaluation.check(sampled, expected)
-        certified = True
-    except ValueError as error:
-        checks, certified = {"error": str(error)}, False
-    checks.update(kernel_certificate=certificate, population=population)
-    scores = {key: stats(sampled[key]) for key in METRICS}
-    report = dict(identity=row, split=split, checks=checks, certified=certified, metrics=scores,
-                  sampled=scores,
-                  weights_sha256=selection["sha256"], updates=selection["updates"])
-    if split == "test":
-        io.save_arrays(folder/"test_trials.npz", **{key: sampled[key] for key in METRICS})
-    io.write(folder/f"{split}.json", report)
-    return report
+    family = receiver_family(q["router"])
+    with fit_lock(root, row["index"]) as folder:
+        chosen = io.read(io.input_path(folder / "selection.json"))
+        if (chosen["row"], chosen["source_sha256"], chosen["updates"]) != (
+                row, source["sha256"], q["training"]["steps"]):
+            raise ValueError("Receiver checkpoint belongs to a different study")
+        report = folder / f"{split}.json"
+        if report.is_file():
+            result = io.read(report)
+            if (result["identity"], result["checkpoint_sha256"], result["split"]) != (
+                    row, chosen["checkpoint_sha256"], split):
+                raise ValueError("Evaluation belongs to another checkpoint or split")
+            io.verify_hash(folder / f"{split}_tables.npz", result["tables_sha256"])
+            if split == "test":
+                io.verify_hash(folder / "test_trials.npz", result["trials_sha256"])
+            return result
+        z = io.arrays(folder / chosen["checkpoint"], sha256=chosen["checkpoint_sha256"])
+        tables = io.arrays(folder / "final_tables.npz", sha256=chosen["tables_sha256"])
+        kernel = dynamic_beliefs.kernels(sd, family, weights, first)
+        receiver, arms, final, exact, certificate = closed_loop_numerics.certify(
+            z, sd, family, kernel, tables, folder / "continuous_kernel", workers
+        )
+        seeds = test_seed(q, row, split)
+        sampled = closed_loop_evaluation.bank(q["evaluation"][f"{split}_trials"], receiver, arms, *seeds)
+        try:
+            checks = timed_evaluation.check(sampled, exact)
+            certified = True
+        except ValueError as error:
+            checks, certified = {"error": str(error)}, False
+        io.save_arrays(folder / f"{split}_tables.npz", **final)
+        result = dict(identity=row, certified=certified, split=split, seeds=seeds,
+                      updates=chosen["updates"], checkpoint_sha256=chosen["checkpoint_sha256"],
+                      tables_sha256=io.sha(folder / f"{split}_tables.npz"),
+                      population=exact, sampled={key: stats(sampled[key]) for key in METRICS},
+                      checks=checks, kernel_certificate=certificate)
+        if split == "test":
+            trials_path = folder / "test_trials.npz"
+            io.save_arrays(trials_path, **{key: sampled[key] for key in METRICS})
+            result["trials_sha256"] = io.sha(trials_path)
+        io.write(report, result)
+    return result
 
 
 def collect(root, q):
-    rows, groups = [], {}
+    rows, pending, groups = [], [], {}
     for row in q["fits"]:
-        report = io.read(io.input_path(fit_folder(root, row["index"])/"test.json"))
-        if report["identity"] != row:
-            raise ValueError("Foreign receiver test report")
+        folder = root / "fits" / str(row["index"])
+        path = folder / "test.json"
+        if not path.is_file():
+            pending.append(row["index"])
+            continue
+        report = io.read(path)
+        selection = io.read(folder / "selection.json")
+        if (report["identity"] != row or report["checkpoint_sha256"] != selection["checkpoint_sha256"]
+                or report["updates"] != q["training"]["steps"]):
+            raise ValueError("Foreign receiver evaluation report")
+        io.verify_hash(folder / "test_tables.npz", report["tables_sha256"])
+        io.verify_hash(folder / "test_trials.npz", report["trials_sha256"])
         summary = dict(row, certified=report["certified"], updates=report["updates"],
-                       **{key: report["sampled"][key]["mean"] for key in METRICS})
+                       **{key: report["population"][key] for key in METRICS})
         rows.append(summary)
-        groups.setdefault((row["sigma"], row["donor_K"], row["K"]), []).append(summary)
+        if report["certified"]:
+            groups.setdefault((row["sigma"], row["donor_K"], row["K"]), []).append(summary)
     means = []
     for (sigma, donor, receiver), values in sorted(groups.items()):
-        result = dict(sigma=sigma, donor_K=donor, K=receiver, seed_n=len(values),
-                      certified_n=sum(v["certified"] for v in values))
+        result = dict(sigma=sigma, donor_K=donor, K=receiver, seed_n=len(values))
         for metric in METRICS:
-            sample = np.array([v[metric] for v in values])
+            sample = np.array([value[metric] for value in values])
             result[metric] = float(sample.mean())
             result[f"{metric}_seed_SD"] = float(sample.std(ddof=1)) if len(sample) > 1 else None
         means.append(result)
-    output = root / ("results_closed_loop" if "method" in q["fits"][0] else "results")
+    output = root / "results"
     output.mkdir(exist_ok=True)
     for name, table in (("by_seed", rows), ("mean_and_seed_SD", means)):
-        io.write_csv(output / f"{name}.csv", table)
-    return dict(fits=len(rows), certified=sum(row["certified"] for row in rows), results=str(output))
+        if table:
+            io.write_csv(output / f"{name}.csv", table)
+    certified = sum(row["certified"] for row in rows)
+    result = dict(all_complete=certified == len(q["fits"]), planned=len(q["fits"]), fits=len(rows),
+                  certified=certified, pending=pending, missing_sources=q["missing_sources"], results=str(output))
+    io.write(output / "summary.json", result)
+    return result

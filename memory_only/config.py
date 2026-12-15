@@ -18,7 +18,13 @@ def receiver_family(router):
 
 
 def resolve_settings(recipe):
-    resolved = dict(recipe)
+    resolved = dict(router=DEFAULT_ROUTER, namespace=_DEFAULTS["namespace"], source_fold=0)
+    resolved.update(recipe)
+    receiver_family(resolved["router"])
+    if type(resolved["namespace"]) is not int or resolved["namespace"] < 0:
+        raise ValueError("namespace must be a nonnegative integer")
+    if type(resolved["source_fold"]) is not int or resolved["source_fold"] not in (0, 1):
+        raise ValueError("source_fold must be 0 or 1")
     for section in ("training", "evaluation"):
         defaults = _DEFAULTS[section]
         supplied = recipe.get(section, {})

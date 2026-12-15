@@ -1,7 +1,13 @@
 {
   "router": "quadratic",
-  "namespace": 20261213,
-  "seeds": [1, 2, 3, 4, 5],
+  "namespace": 50661264,
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
   "training": {
     "steps": 6666,
     "learning_rate": 0.03
@@ -9,5 +15,6 @@
   "evaluation": {
     "validation_trials": 10000,
     "test_trials": 20000
-  }
+  },
+  "source_fold": 0
 }
